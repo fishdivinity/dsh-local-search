@@ -2,6 +2,21 @@
 
 Chinese entries live in [CHANGELOG.md](CHANGELOG.md). Entries up to 0.2.1 are archived with the English they shipped with; 0.3.0 onward is written in both files.
 
+## 0.5.0 — 2026-11-30
+
+**Results can say how many matches exist and how many were checked**: a file-name result is no longer one capped page with no total, and a content result says whether the index still answers for that query.
+
+- `search`: file-name results carry the total. When Everything can count the whole match set the first line reads "N of M" and names the `offset` for the next page; when it cannot, the page is reported as-is instead of failing the search.
+- `search`: `local_search_files` takes an optional `offset` (0-based) to read a later page; `limit` stays the page size, and paging stops at 10,000 — narrow the query beyond that. Omitting `offset` means the first page, so existing calls do not change.
+- `search`: content results re-read the first three hits and put `verified 2/3` on the first line. A failed or timed-out lookup reads `not verified` — "cannot check" rather than "not in the index". Only the first three merged hits are checked, read-only, with no index writes.
+- `search`: an empty content result now says `No content matches (not every file is indexed).` — zero matches means the index has no match, not that the document lacks the text.
+- `page`: the configuration page no longer borrows the host's UI controls — buttons, switch, backend picker, dialogs and the form are drawn by the page, still using only theme tokens, so a deployment without those controls keeps working.
+- `page`: dialogs gained keyboard and screen-reader behaviour: Escape closes, focus moves to the first control on open and returns to the trigger on close, Tab stays inside, the supporting sentence is announced as the dialog description, and results are announced when they land.
+- `page`: leaving the page and coming back no longer resurrects an unsaved draft.
+- `docs`: the READMEs document `offset` / `nextOffset` / `verified` / `checked`; `docs/troubleshooting.md` gains a "Result trust" section; `docs/architecture.md` describes the result surface.
+- `package`: the supported range covers DSH 0.2.1–0.2.3 (pre-releases included); 0.3 and later are refused. `engines.node` stays `>=24.9.0`, below DSH 0.2.3's own floor, so the plugin still installs on 0.2.1 / 0.2.2 hosts. `llms.txt` now ships in the package.
+- `test`: new tests for the result-trust contract, paging (including excluded paths and the real `-n` behaviour), the sampling budget, the tool's real return value, and the dialogs' keyboard and accessibility behaviour; 305 → 348 tests.
+
 ## 0.4.4 — 2026-11-17
 
 **Whole-disk search no longer fails just because a drive is gone**: if none (or only some) of the configured search roots exist, content search says so and keeps searching the workspace instead of failing the whole call — on 0.4.3 a changed drive letter broke it.

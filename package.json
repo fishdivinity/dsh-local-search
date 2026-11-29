@@ -1,6 +1,6 @@
 {
   "name": "@fishdivinity/dsh-local-search",
-  "version": "0.4.4",
+  "version": "0.5.0",
   "description": "Local file search and document full-text search for DeepSeek Harness on Windows - file names through Everything (es.exe), text inside PDF/DOCX/XLSX/PPTX/EPUB through Anytxt, as five read-only tools. 本机文件搜索与文档全文检索：文件名走 Everything，PDF/DOCX/XLSX/PPTX/EPUB 正文走 Anytxt，五个只读工具，查索引不扫盘。",
   "type": "module",
   "main": "lib/index.js",
@@ -20,6 +20,7 @@
     "icon.png",
     "README.md",
     "README-zh.md",
+    "llms.txt",
     "LICENSE"
   ],
   "scripts": {
@@ -56,29 +57,24 @@
   },
   "engines": {
     "node": ">=24.9.0",
-    "dsh": ">=0.2.1-0 <0.3.0-0"
+    "dsh": ">=0.2.1-0 <0.3.0-0 || >=0.2.2-0 <0.3.0-0 || >=0.2.3-0 <0.3.0-0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.5",
-    "@deepseek-ai/dsh-client-ui-primitives": ">=0.2.1-0 <0.3.0-0",
-    "@deepseek-ai/dsh-llm": ">=0.2.1-0 <0.3.0-0",
-    "@deepseek-ai/dsh-system-prompt": ">=0.2.1-0 <0.3.0-0",
-    "@deepseek-ai/dsh-timeout": ">=0.2.1-0 <0.3.0-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.1-0 <0.3.0-0",
-    "@deepseek-ai/dsh-working-directory": ">=0.2.1-0 <0.3.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.2.1-0 <0.3.0-0 || >=0.2.2-0 <0.3.0-0 || >=0.2.3-0 <0.3.0-0",
+    "@deepseek-ai/dsh-system-prompt": ">=0.2.1-0 <0.3.0-0 || >=0.2.2-0 <0.3.0-0 || >=0.2.3-0 <0.3.0-0",
+    "@deepseek-ai/dsh-timeout": ">=0.2.1-0 <0.3.0-0 || >=0.2.2-0 <0.3.0-0 || >=0.2.3-0 <0.3.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.1-0 <0.3.0-0 || >=0.2.2-0 <0.3.0-0 || >=0.2.3-0 <0.3.0-0",
+    "@deepseek-ai/dsh-working-directory": ">=0.2.1-0 <0.3.0-0 || >=0.2.2-0 <0.3.0-0 || >=0.2.3-0 <0.3.0-0",
     "@deepseek-ai/schemastery": "^3.18.5",
     "react": "^18.0.0 || ^19.0.0"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/dsh-client-ui-primitives": {
-      "optional": true
-    },
     "react": {
       "optional": true
     }
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-client-ui-primitives": "0.2.2-rc.3",
     "@deepseek-ai/dsh-llm": "0.2.2-rc.3",
     "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.3",
     "@deepseek-ai/dsh-timeout": "0.2.2-rc.3",
