@@ -18,13 +18,58 @@ test('formatFiles renders items, sizes, dates, and the capped header', () => {
   assert.match(text, /raise limit/)
 })
 
+test('formatFiles upgrades the boolean cap into N of M once the total is known', () => {
+  const value = {
+    items: [{ path: 'D:\\docs\\a.pdf' }, { path: 'D:\\docs\\b.pdf' }],
+    truncated: true,
+    total: 9,
+    nextOffset: 2,
+  }
+  const text = formatFiles(value)
+  assert.match(text, /^Found 2 of 9 path\(s\)$/m)
+  assert.doesNotMatch(text, /capped/)
+  // 总数已知时给出下一页的 offset，模型才知道怎么翻页。
+  assert.match(text, /7 more; raise limit, narrow query, or pass offset 2 for the next page\./)
+})
+
+test('formatFiles reads N of M as a page once an offset is given', () => {
+  const text = formatFiles({
+    items: [{ path: 'D:\\docs\\c.pdf' }],
+    truncated: true,
+    total: 9,
+    nextOffset: 5,
+  }, 4)
+  assert.match(text, /^Found 1 of 9 path\(s\) starting at offset 4$/m)
+  assert.match(text, /4 more; .*pass offset 5 for the next page\./)
+})
+
+test('formatFiles takes the next page from nextOffset, not from the filtered count', () => {
+  // 回归：排除行让 items 比原始页小；页脚若用 offset + items.length 会指向重复页。
+  const text = formatFiles({
+    items: [{ path: 'D:\\docs\\a.pdf' }],
+    truncated: true,
+    total: 5,
+    nextOffset: 3,
+  })
+  assert.match(text, /2 more; .*pass offset 3 for the next page\./)
+  // 总数未知时也能给下一页起点：那是原始窗口的末尾。
+  assert.match(formatFiles({ items: [{ path: 'D:\\docs\\a.pdf' }], truncated: true, nextOffset: 3 }), /pass offset 3 for another page/)
+})
+
+test('formatFiles says an offset page is empty instead of claiming no files', () => {
+  assert.equal(formatFiles({ items: [], truncated: false }, 40), 'No files found at offset 40.')
+  // 首页仍是最短那句。
+  assert.equal(formatFiles({ items: [], truncated: false }), 'No files found.')
+})
+
 test('formatFiles handles an empty result', () => {
   assert.equal(formatFiles({ items: [], truncated: false }), 'No files found.')
   // Everything 在索引过滤之前就截断了，所以命中存在时窗口也可能是空的：
-  // 这种时候要说明，而不是断言没有文件。
+  // 这种时候要说明，而不是断言没有文件；有下一页起点时一并给出。
   const text = formatFiles({ items: [], truncated: true })
   assert.match(text, /No files found in the returned window/)
   assert.match(text, /raise limit/)
+  assert.match(formatFiles({ items: [], truncated: true, nextOffset: 4 }), /continue at offset 4/)
 })
 
 test('formatContent renders refs and total', () => {
@@ -61,9 +106,33 @@ test('formatContent lists configured roots that were skipped', () => {
   )
 })
 
-test('formatContent does not call the hit count an index total', () => {
-  // 0 是这次查询的命中数，不是索引里的文档总数；文案不能让人读成索引是空的。
-  assert.equal(formatContent({ items: [], total: 0 }), 'No content matches for this query.')
+test('an empty content result says the index may not cover the file', () => {
+  // 0 是这次查询的命中数，不是索引里的文档总数；也不能让读者认为「这份文档里没有这段文字」——
+  // 没进索引的文档同样一条都不返回。
+  assert.equal(formatContent({ items: [], total: 0 }), 'No content matches (not every file is indexed).')
+  // 退回 workspace / 跳过缺失根的那几行仍然接在后面。
+  assert.equal(
+    formatContent({ items: [], total: 0, scopeFallback: true }),
+    'No content matches (not every file is indexed).\n\n(scope=all found no available root; searched the workspace instead.)',
+  )
+})
+
+test('formatContent states how many sampled hits the index still answers for', () => {
+  const items = [
+    { ref: 'anytxt:1', path: 'D:\\docs\\a.pdf' },
+    { ref: 'anytxt:2', path: 'D:\\docs\\b.pdf' },
+    { ref: 'anytxt:3', path: 'D:\\docs\\c.pdf' },
+  ]
+  const verified = formatContent({ items, total: 3, truncated: false, verified: 2, checked: 3 })
+  assert.match(verified, /^3 of 3 matching file\(s\) · verified 2\/3$/m)
+  // 0 条对得上时用 `none verified` 下结论，不说 stale——抽检证明不了文档没变。
+  const none = formatContent({ items, total: 3, truncated: false, verified: 0, checked: 3 })
+  assert.match(none, /· none verified/m)
+  assert.doesNotMatch(none, /stale/)
+  // 没校验时也说清楚：分母是实际问到的条数，不是固定采样数。
+  const unchecked = formatContent({ items, total: 3, truncated: false, verified: 1, checked: 1 })
+  assert.match(unchecked, /· verified 1\/1$/m)
+  assert.match(formatContent({ items, total: 3, truncated: false }), /· not verified$/m)
 })
 
 test('formatFragments joins snippets and handles empty', () => {

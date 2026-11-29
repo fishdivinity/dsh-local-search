@@ -4,16 +4,21 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EngineError } from '../lib/errors.js'
+import { SAMPLE_TIMEOUT_MS } from '../lib/limits.js'
 import {
+  buildCountArgs,
   buildEsArgs,
   classifyEverything,
+  countFiles,
   decodeEs,
   esCandidates,
   everythingCandidates,
   isFailedExit,
+  parseEsCount,
   parseEsJson,
   probe,
   resolveEsPath,
+  searchFiles,
   withoutExcludedPaths,
 } from '../lib/everything.js'
 
@@ -44,6 +49,247 @@ test('buildEsArgs rejects empty queries and missing dirs', () => {
   assert.throws(() => buildEsArgs({ query: 'x', dir: 'D:\\no-such-dir-xyz' }), /existing absolute directory/)
 })
 
+test('buildEsArgs ends the window at offset + limit and only adds -viewport-offset when it pages', () => {
+  // es.exe 的 -n 是窗口终点：-n 10 -viewport-offset 5 只回第 5–9 条，所以翻页要传 7。
+  assert.deepEqual(buildEsArgs({ query: 'x', limit: 2, offset: 5 }), [
+    '-n',
+    '7',
+    '-json',
+    '-size',
+    '-date-modified',
+    '-viewport-offset',
+    '5',
+    '--',
+    'x',
+  ])
+  // 首页（0）不该多一项：旧版 es.exe 不认这个开关。
+  assert.equal(buildEsArgs({ query: 'x', offset: 0 }).includes('-viewport-offset'), false)
+  assert.throws(() => buildEsArgs({ query: 'x', offset: -1 }), /offset/)
+  assert.throws(() => buildEsArgs({ query: 'x', offset: 1.5 }), /offset/)
+})
+
+test('the count request uses the same -path and -- query as the search', () => {
+  const dir = process.cwd()
+  const count = buildCountArgs({ query: '*.md', dir })
+  assert.deepEqual(count, ['-get-result-count', '-path', dir, '--', '*.md'])
+  const search = buildEsArgs({ query: '*.md', dir, limit: 5, offset: 10 })
+  // 计数与检索必须同构，否则两边的数字对不上。
+  assert.deepEqual(search.slice(search.indexOf('-path'), search.indexOf('--') + 2), count.slice(1))
+  assert.equal(count.includes('-viewport-offset'), false, 'the total does not depend on the page')
+  assert.throws(() => buildCountArgs({ query: ' ' }), /non-empty/)
+})
+
+test('parseEsCount takes the last integer line and refuses anything else', () => {
+  assert.equal(parseEsCount('315'), 315)
+  assert.equal(parseEsCount('Everything is starting…\n12\r\n'), 12)
+  assert.equal(parseEsCount('12\nno more'), undefined)
+  assert.equal(parseEsCount(''), undefined)
+  // 出错时 es.exe 的 stdout 上会留下文字：宁可让总数缺席，也不能把它读成 0。
+  assert.equal(parseEsCount('Error 8: Unable to connect to Everything'), undefined)
+})
+
+/** 造一页 `-json` 输出；`limit` 与返回行数一起决定「可能还有更多」。 */
+function esRows(count, prefix = 'D:\\docs\\file') {
+  return JSON.stringify(Array.from({ length: count }, (_, index) => ({
+    filename: `${prefix}${index}.txt`,
+    size: index,
+    date_modified: 134368593493822223,
+  })))
+}
+
+test('searchFiles asks for the total only when the raw window is full', async () => {
+  const calls = []
+  const counted = []
+  const result = await searchFiles({
+    query: 'x',
+    limit: 2,
+    esPath: process.execPath,
+    runText: async (args) => {
+      calls.push(args)
+      return esRows(2)
+    },
+    count: async (options) => {
+      counted.push(options.query)
+      return 42
+    },
+  })
+  assert.equal(calls.length, 1)
+  assert.deepEqual(counted, ['x'])
+  assert.deepEqual({ items: result.items.length, truncated: result.truncated, total: result.total }, {
+    items: 2,
+    truncated: true,
+    total: 42,
+  })
+})
+
+test('searchFiles leaves the total alone when the page cannot be capped', async () => {
+  let counted = 0
+  const result = await searchFiles({
+    query: 'x',
+    limit: 20,
+    esPath: process.execPath,
+    runText: async () => esRows(2),
+    count: async () => {
+      counted += 1
+      return 42
+    },
+  })
+  assert.equal(counted, 0, 'a short page cannot be truncated: no extra process')
+  assert.equal('total' in result, false)
+  assert.equal(result.truncated, false)
+})
+
+test('a failed count leaves the page usable and the total absent', async () => {
+  // 计数超时/失败/Everything 未运行都走这里：只报本页，不把检索变成错误。
+  const result = await searchFiles({
+    query: 'x',
+    limit: 2,
+    esPath: process.execPath,
+    runText: async () => esRows(2),
+    count: async () => undefined,
+  })
+  assert.equal(result.items.length, 2)
+  assert.equal(result.truncated, true, 'a full window still means more may exist')
+  assert.equal('total' in result, false)
+})
+
+test('an excluded row does not hide the fact that the window was full', async () => {
+  const rows = JSON.stringify([
+    { filename: 'D:\\$RECYCLE.BIN\\x.txt', size: 1 },
+    { filename: 'D:\\docs\\a.txt', size: 2 },
+  ])
+  const result = await searchFiles({
+    query: 'x',
+    limit: 2,
+    esPath: process.execPath,
+    runText: async () => rows,
+    count: async () => 5,
+  })
+  assert.deepEqual(result.items.map((item) => item.path), ['D:\\docs\\a.txt'])
+  assert.equal(result.total, 5)
+  assert.equal(result.truncated, true)
+  // 下一页从原始窗口末尾开始，不是从过滤后剩下的一条开始。
+  assert.equal(result.nextOffset, 2)
+})
+
+test('successive offset pages cover the result set without gaps or duplicates', async () => {
+  // 夹具按 `-viewport-offset` 与 `-n` 切同一份数据，模拟 es.exe 的分页语义。
+  const all = Array.from({ length: 5 }, (_, index) => ({ filename: `D:\\docs\\f${index}.txt` }))
+  const runText = async (args) => {
+    const at = args.indexOf('-viewport-offset')
+    const offset = at === -1 ? 0 : Number(args[at + 1])
+    const end = Number(args[args.indexOf('-n') + 1])
+    return JSON.stringify(all.slice(offset, end))
+  }
+  const seen = []
+  let offset = 0
+  for (let page = 0; page < 4; page += 1) {
+    const result = await searchFiles({
+      query: 'x',
+      limit: 2,
+      offset,
+      esPath: process.execPath,
+      runText,
+      count: async () => all.length,
+    })
+    seen.push(...result.items.map((item) => item.path))
+    if (!result.truncated) break
+    offset = result.nextOffset
+  }
+  assert.deepEqual(seen, all.map((row) => row.filename))
+})
+
+test('paging with excluded rows follows the raw window, not the filtered count', async () => {
+  // 回归：`-viewport-offset` 按过滤前的行数编号。若下一页起点用过滤后的条数算，第二页会把
+  // 已经看过的 a.txt 再返回一次；截断判断也会在已经到底时仍说还有更多。
+  const raw = [
+    { filename: 'D:\\$RECYCLE.BIN\\x.txt' },
+    { filename: 'D:\\docs\\a.txt' },
+    { filename: 'D:\\docs\\b.txt' },
+  ]
+  const runText = async (args) => {
+    const at = args.indexOf('-viewport-offset')
+    const offset = at === -1 ? 0 : Number(args[at + 1])
+    const end = Number(args[args.indexOf('-n') + 1])
+    return JSON.stringify(raw.slice(offset, end))
+  }
+  const first = await searchFiles({
+    query: 'x', limit: 2, offset: 0, esPath: process.execPath, runText, count: async () => raw.length,
+  })
+  assert.deepEqual(first.items.map((item) => item.path), ['D:\\docs\\a.txt'])
+  assert.equal(first.truncated, true)
+  assert.equal(first.nextOffset, 2, 'the next page starts after the excluded row')
+
+  const second = await searchFiles({
+    query: 'x', limit: 2, offset: first.nextOffset, esPath: process.execPath, runText, count: async () => raw.length,
+  })
+  assert.deepEqual(second.items.map((item) => item.path), ['D:\\docs\\b.txt'])
+  assert.equal(second.truncated, false, 'the raw window reached the end')
+  assert.equal('nextOffset' in second, false, 'the last page has no next page to name')
+})
+
+test('the count call gets its own short budget instead of the tool deadline', async () => {
+  // 附加信息的调用挂起时只能让 total 缺席，不能让本来能返回本页的检索超时。
+  let seen
+  const total = await countFiles({
+    query: 'x',
+    esPath: process.execPath,
+    timeoutMs: 30000,
+    runText: async (_args, options) => {
+      seen = options.timeoutMs
+      return '7'
+    },
+  })
+  assert.equal(total, 7)
+  assert.equal(seen, SAMPLE_TIMEOUT_MS)
+})
+
+test('an offset page is passed to es.exe and accounted for in truncated', async () => {
+  const calls = []
+  const result = await searchFiles({
+    query: 'x',
+    limit: 2,
+    offset: 1,
+    esPath: process.execPath,
+    runText: async (args) => {
+      calls.push(args)
+      return esRows(2)
+    },
+    count: async () => 4,
+  })
+  assert.ok(calls[0].includes('-viewport-offset'))
+  assert.equal(calls[0][calls[0].indexOf('-viewport-offset') + 1], '1')
+  // 总数 4 条、从第 1 条起取 2 条：后面还有一条，下一页从原始第 3 条开始。
+  assert.equal(result.truncated, true)
+  assert.equal(result.nextOffset, 3)
+})
+
+test('an offset past the end answers an empty page that is not truncated', async () => {
+  const result = await searchFiles({
+    query: 'x',
+    limit: 2,
+    offset: 10,
+    esPath: process.execPath,
+    runText: async () => '[]',
+    count: async () => 3,
+  })
+  assert.deepEqual(result, { items: [], truncated: false })
+})
+
+test('an offset beyond the paging ceiling is refused before es.exe runs', () => {
+  // offset 会直接进 `-n`，没有上限时一个手滑的 1e9 会让 es.exe 去物化十亿级结果。
+  assert.throws(() => buildEsArgs({ query: 'x', offset: 10001 }), /at most 10000/)
+  assert.doesNotThrow(() => buildEsArgs({ query: 'x', offset: 10000 }))
+})
+
+test('a page that comes back longer than requested is an error, not a mis-page', async () => {
+  // 旧版 / 异常 es.exe 可能把 `-n` 解释成「从起点数几行」，于是这一页会多出行来。
+  await assert.rejects(
+    searchFiles({ query: 'x', limit: 2, esPath: process.execPath, runText: async () => esRows(3), count: async () => 10 }),
+    /returned 3 rows for a page of 2/,
+  )
+})
+
 test('parseEsJson maps every row and leaves the exclusion filter to its caller', () => {
   const json = JSON.stringify([
     { filename: 'D:\\docs\\a.pdf', size: 10, date_modified: 134368593493822223 },
@@ -57,6 +303,16 @@ test('parseEsJson maps every row and leaves the exclusion filter to its caller',
   assert.equal(rows[0].size, 10)
   assert.match(rows[0].modified, /^\d{4}-\d{2}-\d{2}T/)
   assert.deepEqual(withoutExcludedPaths(rows).map((row) => row.path), ['D:\\docs\\a.pdf'])
+})
+
+test('parseEsJson refuses a row without a filename instead of dropping it', () => {
+  // 丢掉没有名字的行会让这一页比 es.exe 实际返回的少：翻页位置和「还有下一页」都会算错，
+  // 而且那个文件再也翻不到。所以这里必须整条报错。
+  assert.throws(() => parseEsJson('[{"filename":"D:\\\\docs\\\\a.txt"},{}]'), /row 2 has no filename/)
+  assert.throws(() => parseEsJson('[null]'), /has no filename/)
+  assert.throws(() => parseEsJson('[{"filename":42}]'), /has no filename/)
+  // 全是合法行时照旧原样通过。
+  assert.equal(parseEsJson('[{"filename":"D:\\\\a.txt"}]').length, 1)
 })
 
 test('an empty stdout makes exit 1 a failure, a real answer keeps it a result', () => {

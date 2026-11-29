@@ -20,8 +20,22 @@ test('files 输出 schema 接受契约层交出的值', () => {
   assert.deepEqual(violations('local_search_files', filesResult({ items: [FILE_ITEM], truncated: false })), [])
 })
 
+test('files 输出 schema 接受带总数与下一页起点的形状', () => {
+  // 计数失败时 total 缺席；一次成功计数时它是个数字；nextOffset 只在还有下一页时出现。
+  const counted = filesResult({ items: [FILE_ITEM], truncated: true, total: 9, nextOffset: 1 })
+  assert.deepEqual(violations('local_search_files', counted), [])
+  assert.deepEqual(violations('local_search_files', filesResult({ items: [FILE_ITEM], truncated: true })), [])
+  assert.throws(() => filesResult({ items: [FILE_ITEM], truncated: true, total: 1.5 }), /total is not a count/)
+  assert.throws(() => filesResult({ items: [FILE_ITEM], truncated: true, nextOffset: -1 }), /nextOffset is not a count/)
+})
+
 test('content 输出 schema 接受契约层交出的值', () => {
   assert.deepEqual(violations('local_search_content', contentResult(CONTENT_RAW, { engine: 'anytxt' })), [])
+})
+
+test('content 输出 schema 接受成对出现的 verified/checked', () => {
+  const checked = { ...contentResult(CONTENT_RAW, { engine: 'anytxt' }), verified: 0, checked: 1 }
+  assert.deepEqual(violations('local_search_content', checked), [])
 })
 
 test('content 输出 schema 接受退回 workspace 与跳过缺失根时的两个键', () => {
