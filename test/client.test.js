@@ -16,32 +16,14 @@ const patch = readFileSync(patchUrl, 'utf8')
 
 /**
  * 像客户端模块系统那样加载发布出去的 bundle：普通脚本 + 打桩的 `require`。
- * @param options - `buttonAsForwardRef` 复刻真实 primitives（`Button` 是 `forwardRef(...)`，
- * 因此是对象而不是函数）；`omit` 去掉一个 primitive，模拟更旧的部署；
- * `primitivesModule: false` 让宿主干脆没暴露这个包（`require` 抛异常）；
- * `hooks` 换掉默认的静态 hooks，用一套会真的重渲染的实现
+ * @param options - `hooks` 换掉默认的静态 hooks，用一套会真的重渲染的实现；`window` 给 bundle
+ * 里的 `window` 补上宿主 API（`addEventListener` 等），因为 loader 注入的就是它
  */
 function loadBundle(options = {}) {
   let definition
-  const window = { __ModuleLoader__: { load: (value) => { definition = value } } }
+  const window = { ...options.window, __ModuleLoader__: { load: (value) => { definition = value } } }
   new Function('window', source)(window)
-  const component = () => null
-  // 每个 primitive 一个独立函数：测试用 `node.type === stubs[...].X` 找控件，共用同一个函数就分不清。
-  const primitive = () => () => null
   const calls = []
-  const primitives = {
-    // 真实的 Button 是 forwardRef 的返回值：对象，不是函数。
-    Button: options.buttonAsForwardRef === true
-      ? { $$typeof: Symbol.for('react.forward_ref'), render: component }
-      : primitive(),
-    Modal: primitive(),
-    SegmentedControl: primitive(),
-    SettingsForm: primitive(),
-    SettingsValueField: primitive(),
-    Switch: primitive(),
-    Tag: primitive(),
-  }
-  if (options.omit !== undefined) delete primitives[options.omit]
   const stubs = {
     react: options.hooks ?? {
       createElement: (type, props, ...children) => {
@@ -52,9 +34,7 @@ function loadBundle(options = {}) {
       // 不执行副作用：页面里的 describe 请求留给浏览器，测试只关心它渲染出什么。
       useEffect: () => undefined,
     },
-    '@deepseek-ai/dsh-client-ui-primitives': primitives,
   }
-  if (options.primitivesModule === false) delete stubs['@deepseek-ai/dsh-client-ui-primitives']
   const mod = definition.factory((spec) => {
     if (!(spec in stubs)) throw new Error(`unexpected require: ${spec}`)
     return stubs[spec]
@@ -121,6 +101,27 @@ function liveHooks() {
       dirty = false
       return value
     },
+  }
+}
+
+/**
+ * 立即执行副作用的 hooks：单独展开一个组件，验证它挂载/卸载时对 `document` / `window` 做了什么。
+ *
+ * 与 {@link liveHooks} 不同，这里不需要重渲染：Dialog 的键盘行为就发生在两次 effect 之间。
+ * @returns `{react, cleanups}`；`cleanups` 是卸载时该跑的函数
+ */
+function effectHooks() {
+  const cleanups = []
+  return {
+    react: {
+      createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+      useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+      useEffect: (fn) => {
+        const cleanup = fn()
+        if (typeof cleanup === 'function') cleanups.push(cleanup)
+      },
+    },
+    cleanups,
   }
 }
 
@@ -194,12 +195,19 @@ async function settleMicrotasks() {
  * effect 都在那一帧里跑；先等网络再渲染的驱动器会让两版代码都「通过」，等于测不出东西。
  * @param mod - 加载好的 bundle 导出
  * @param hooks - {@link liveHooks} 的返回值
+ * @param form - 宿主给的表单桩
+ * @param view - 当前视图；测试用它模拟 page → summary → page
  */
-function mountPage(mod, hooks, form = { state: { value: {}, user: {}, writable: true }, mutate: async () => true }) {
+function mountPage(
+  mod,
+  hooks,
+  form = { state: { value: {}, user: {}, writable: true }, mutate: async () => true },
+  view = () => 'page',
+) {
   let current
   const render = () => {
     hooks.begin()
-    current = mod.ConfigPage({ t: (key) => key, form, view: 'page' })
+    current = mod.ConfigPage({ t: (key) => key, form, view: view() })
     hooks.end()
   }
   return {
@@ -223,7 +231,7 @@ function mountPage(mod, hooks, form = { state: { value: {}, user: {}, writable: 
 
 /** 当前帧里那些 Section 元素的小节标题键。 */
 function sectionTitles(tree) {
-  return (tree?.props?.children ?? [])
+  return rootChildren(tree)
     .filter((child) => child !== null && child !== undefined && typeof child.props?.title === 'string')
     .map((child) => child.props.title)
 }
@@ -254,9 +262,14 @@ function findElement(tree, predicate) {
   return collectElements(tree, predicate)[0]
 }
 
-/** 当前开着的那个 `Modal` 元素（弹窗是页面自己渲染的子元素，props 里带着标题与页脚）。 */
-function openModal(tree, stubs) {
-  return findElement(tree, (node) => node.type === stubs['@deepseek-ai/dsh-client-ui-primitives'].Modal)
+/** 当前开着的那个 `Dialog` 元素（弹窗是页面自己渲染的子元素，props 里带着标题与页脚）。 */
+function openModal(tree, mod) {
+  return findElement(tree, (node) => node.type === mod.Dialog)
+}
+
+/** 树里文字正好是 `label` 的那个原生按钮。 */
+function buttonWithLabel(tree, label) {
+  return findElement(tree, (node) => node.type === 'button' && labelOf(node) === label)
 }
 
 /** 弹窗页脚里文字正好是 `label` 的那个按钮。 */
@@ -268,6 +281,23 @@ function modalButton(modal, label) {
 /** 按路径键找字段原件：页面给每个字段的 id 是 `plugin-config-local-search-<键>`。 */
 function fieldNode(tree, key) {
   return findElement(tree, (node) => node.props?.id === `plugin-config-local-search-${key}`)
+}
+
+/** 在字段的输入框里敲一个值：`valueField` 走 onChange，跟真实浏览器一致。 */
+function editValue(tree, key, text) {
+  const input = fieldNode(tree, key)
+  assert.equal(input?.type, 'input', `no input for ${key}`)
+  input.props.onChange({ target: { value: text } })
+}
+
+/** 字段下方的说明 / 红字（`valueField` 给它 `<input aria-describedby>` 那个 id）。 */
+function fieldMessage(tree, key) {
+  return findElement(tree, (node) => node.props?.id === `plugin-config-local-search-${key}-message`)
+}
+
+/** 表单根节点的子节点：根现在是页面自己的 `div`，children 在元素上而不是 props 里。 */
+function rootChildren(tree) {
+  return Array.isArray(tree?.children) ? tree.children : tree?.props?.children ?? []
 }
 
 /** 包着这个字段的格子：失焦钩子挂在它上面（原件没有 onBlur 入参）。 */
@@ -357,47 +387,29 @@ test('apply registers one configuration card in the Plugins page official group'
   assert.equal(typeof slot.component, 'function')
 })
 
-test('the page renders the form even though Button is a forwardRef object', () => {
-  // 回归：`typeof primitive === 'function'` 的就绪判断在每个部署上都会失败，因为发布出去的
-  // `Button` 是 forwardRef 对象，页面于是退回到「没有提供设置命名空间」那一行。
-  const { mod, stubs } = loadBundle({ buttonAsForwardRef: true })
+test('the page renders its own form without asking the host for UI controls', () => {
+  // 0.5.0 起页面不再 require primitives：模块表里只留 react，也必须画出整张表单与它的保存按钮。
+  const { mod } = loadBundle()
   const form = { state: { value: {}, user: {}, writable: true }, mutate: async () => true }
   const tree = mod.ConfigPage({ t: (key) => key, form, view: 'page' })
-  assert.equal(tree.type, stubs['@deepseek-ai/dsh-client-ui-primitives'].SettingsForm)
+  assert.equal(tree.type, 'div')
+  const save = buttonWithLabel(tree, 'action.save')
+  assert.ok(save !== undefined, 'the form still ships its save control')
+  assert.equal(save.type, 'button')
+  assert.equal(source.includes('@deepseek-ai/dsh-client-ui-primitives'), false, 'the bundle must not require it')
 })
 
 test('the client manifest asks for services, not for the primitives module', () => {
   // inject 里每一个名字都是宿主得有的**包**：模块系统按它排激活顺序，名字没有对应行就跳过，
-  // 不会因此丢掉这半边。primitives 走宿主模块表里的静态种子（`dsh-github` 连声明都没有），
-  // 声明它只多一条需要维护的名字。
+  // 不会因此丢掉这半边。界面控件现在由页面自己画，连静态种子都不再需要。
   const injected = manifest.dsh.client.inject
   assert.deepEqual(injected, [
     '@deepseek-ai/dsh-client-locale',
     '@deepseek-ai/dsh-client-ui-slots',
     '@deepseek-ai/dsh-client-ui-plugin-manager',
   ])
-  assert.ok(!injected.includes('@deepseek-ai/dsh-client-ui-primitives'))
-})
-
-test('a host that never exposed the primitives module shows a line instead of throwing', () => {
-  // 部署的模块表里没有 primitives（0.2.x 早期不把它当独立模块给客户端）：`require` 抛异常会
-  // 让这半边连卡片带服务一起消失。降级成一行说明，工具与 profile 里的配置仍然可用；原因进一条 warn。
-  const warnings = []
-  const original = console.warn
-  console.warn = (message) => { warnings.push(String(message)) }
-  let mod
-  try {
-    ({ mod } = loadBundle({ primitivesModule: false }))
-  } finally {
-    console.warn = original
-  }
-  const form = { state: { value: {}, user: {}, writable: true }, mutate: async () => true }
-  const tree = mod.ConfigPage({ t: (key) => key, form, view: 'page' })
-  assert.equal(tree.type, 'p')
-  assert.equal(tree.props.role, 'status')
-  assert.equal(flatText(tree), 'deploy.primitivesMissing')
-  assert.equal(warnings.length, 1)
-  assert.match(warnings[0], /dsh-local-search/)
+  assert.equal(manifest.peerDependencies['@deepseek-ai/dsh-client-ui-primitives'], undefined)
+  assert.equal(manifest.devDependencies['@deepseek-ai/dsh-client-ui-primitives'], undefined)
 })
 
 test('the page leaves the loading line once the description arrives', async () => {
@@ -428,39 +440,107 @@ test('the page leaves the loading line once the description arrives', async () =
 })
 
 test('every control carries the name a browser needs before it stays quiet', async () => {
-  // 浏览器的表单标签检查只认三样：`<label for>` 指向的 id、控件自己的 aria-label 源头、id 的唯一性。
-  // 原件只负责画（`SettingsValueField` → `<label for=id>` + `<input id>`；`SegmentedControl` →
-  // `aria-label` 与按 id 拼出来的 DOM id），值全由页面给，所以这里钉住页面这一侧。
+  // 浏览器的表单标签检查只认三样：`<label for>` 指向的 id、组件的 aria-labelledby 源头、id 的唯一性。
+  // 现在控件由页面自己画（`valueField` → `<label for=id>` + `<input id>`；后端选择器是一个
+  // `ChoiceGroup`），所以这里是页面一侧唯一的断言点。
   //
-  // 只数得到页面直接渲染的那些：`ChoiceField` 里的选项组要等 React 展开这个函数组件才出现，
-  // 桩不会展开它，所以计数是 8 个文本框 + 2 个后端选择器。
+  // 只数得到页面直接渲染的那些：`ChoiceField` / `FlagField` 是函数组件，桩不会展开它们，所以
+  // 计数是 8 个文本框 + 2 个后端选择器。
   const hooks = liveHooks()
-  const { mod, stubs } = loadBundle({ hooks: hooks.react })
+  const { mod } = loadBundle({ hooks: hooks.react })
   const original = globalThis.fetch
   globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => describeConfig() })
   try {
     const page = mountPage(mod, hooks)
     page.render()
     await page.settle(() => sectionTitles(page.tree()).length > 0)
-    const primitives = stubs['@deepseek-ai/dsh-client-ui-primitives']
-    const controls = [
-      ...collectElements(page.tree(), (node) => node.type === primitives.SettingsValueField),
-      ...collectElements(page.tree(), (node) => node.type === primitives.SegmentedControl),
-    ]
-    assert.equal(controls.length, 10)
-    const ids = controls.map((node) => node.props.id)
+    const inputs = collectElements(page.tree(), (node) => node.type === 'input')
+    const selectors = collectElements(page.tree(), (node) => node.type === mod.ChoiceGroup)
+    assert.equal(inputs.length, 8)
+    assert.equal(selectors.length, 2)
+    const ids = [...inputs, ...selectors].map((node) => node.props.id)
     for (const id of ids) {
       assert.equal(typeof id, 'string', 'a control without an id is a control no label can point at')
       assert.match(id, /^plugin-config-local-search-/)
     }
     assert.equal(new Set(ids).size, ids.length, 'two controls must not share an id')
-    for (const node of controls) {
-      assert.equal(typeof node.props.label, 'string')
-      assert.notEqual(node.props.label, '', 'an empty label is the same as no label')
+    for (const input of inputs) {
+      const label = findElement(page.tree(), (node) => node.type === 'label' && node.props.htmlFor === input.props.id)
+      assert.ok(label !== undefined, `${input.props.id} needs a <label for>`)
+      assert.notEqual(flatText(label), '', 'an empty label is the same as no label')
+    }
+    for (const group of selectors) {
+      const labelled = group.props['aria-labelledby']
+      const label = findElement(page.tree(), (node) => node.props?.id === labelled)
+      assert.ok(label !== undefined, `${group.props.id} needs an aria-labelledby target`)
+      assert.notEqual(flatText(label), '')
     }
   } finally {
     globalThis.fetch = original
   }
+})
+
+test('the form frame shows read-only state and keeps save disabled until there is a draft', async () => {
+  const hooks = liveHooks()
+  const { mod } = loadBundle({ hooks: hooks.react })
+  await withFetch(async (url) => {
+    const target = String(url)
+    if (target.includes('/describe')) return { ok: true, status: 200, json: async () => describeConfig() }
+    return { ok: true, status: 200, json: async () => ({ ok: true, engines: {} }) }
+  }, async () => {
+    const page = mountPage(mod, hooks, { state: { value: {}, user: {}, writable: false }, mutate: async () => true })
+    page.render()
+    await page.settle(() => sectionTitles(page.tree()).length > 0)
+    const text = flatText(page.tree())
+    assert.match(text, /deploy\.readOnly/, 'a read-only document says so above the fields')
+    const save = saveButton(page.tree())
+    assert.equal(save.props.disabled, true, 'nothing staged, nothing to save')
+  })
+})
+
+test('a text field pairs its label, its hint and the input id', async () => {
+  const hooks = liveHooks()
+  const { mod } = loadBundle({ hooks: hooks.react })
+  await withFetch(async (url) => {
+    const target = String(url)
+    if (target.includes('/describe')) return { ok: true, status: 200, json: async () => describeConfig() }
+    return { ok: true, status: 200, json: async () => ({ ok: true, engines: {} }) }
+  }, async () => {
+    const page = mountPage(mod, hooks)
+    page.render()
+    await page.settle(() => sectionTitles(page.tree()).length > 0)
+    const input = fieldNode(page.tree(), 'limits.maxResults')
+    assert.equal(input.type, 'input')
+    assert.equal(input.props.inputMode, 'numeric', 'a count field hints the numeric keypad')
+    const label = findElement(page.tree(), (node) => node.type === 'label' && node.props.htmlFor === input.props.id)
+    assert.equal(flatText(label), 'field.maxResults.label')
+    const message = findElement(page.tree(), (node) => node.props?.id === input.props['aria-describedby'])
+    assert.equal(flatText(message), 'field.maxResults.hint')
+  })
+})
+
+test('the backend selector is the same wrapping radio group, named by the section heading', async () => {
+  const hooks = liveHooks()
+  const { mod } = loadBundle({ hooks: hooks.react })
+  await withFetch(async (url) => {
+    const target = String(url)
+    if (target.includes('/describe')) return { ok: true, status: 200, json: async () => describeConfig() }
+    return { ok: true, status: 200, json: async () => ({ ok: true, engines: {} }) }
+  }, async () => {
+    const page = mountPage(mod, hooks)
+    page.render()
+    await page.settle(() => sectionTitles(page.tree()).length > 0)
+    const host = findElement(page.tree(), (node) => node.props?.id === 'plugin-config-local-search-files-backend')
+    assert.ok(host !== undefined, 'the files section opens with its backend selector')
+    const group = mod.ChoiceGroup(host.props)
+    assert.equal(group.props.role, 'radiogroup')
+    // 不再多画一行重复的可见标签：名字就是小节标题。Section 把同一个 id 画在它的 h3 上。
+    assert.equal(group.props['aria-labelledby'], 'plugin-config-local-search-files')
+    const section = findElement(page.tree(), (node) => node.props?.id === group.props['aria-labelledby'])
+    assert.equal(section?.props?.title, 'section.files')
+    const radios = collectElements(group, (node) => node.props?.role === 'radio')
+    assert.deepEqual(radios.map((radio) => radio.children.join('')), ['engine.everything'])
+  })
 })
 
 test('a choice field is a wrapping radio group, so a long translation moves instead of overlapping', () => {
@@ -628,9 +708,15 @@ test('the save gate asks the Host only about the drafts it can check safely', ()
   assert.equal(mod.internals.verifyQuery({ 'scopes.allRoots': { op: 'unset', text: '' } }, fields), '')
 })
 
+/** 表单底部的保存按钮（保存中改字，所以两个标签都认）。 */
+function saveButton(tree) {
+  return findElement(tree, (node) => node.type === 'button'
+    && ['action.save', 'action.saving'].includes(labelOf(node)))
+}
+
 test('a failing save check asks in a dialog before writing anyway', async () => {
   const hooks = liveHooks()
-  const { mod, stubs } = loadBundle({ hooks: hooks.react })
+  const { mod } = loadBundle({ hooks: hooks.react })
   const originalFetch = globalThis.fetch
   let mutations = 0
   const checks = []
@@ -650,22 +736,20 @@ test('a failing save check asks in a dialog before writing anyway', async () => 
     page.render()
     await page.settle(() => sectionTitles(page.tree()).length > 0)
 
-    const endpoint = fieldNode(page.tree(), 'content.anytxt.url')
-    assert.ok(endpoint !== undefined, 'the endpoint field must be on the page')
-    endpoint.props.onEdit('http://127.0.0.1:9999')
+    editValue(page.tree(), 'content.anytxt.url', 'http://127.0.0.1:9999')
     await pump(hooks, page.render)
 
     // 第一次按保存：校验失败，不写，改由弹窗问一次。
-    page.tree().props.onSave()
+    saveButton(page.tree()).props.onClick()
     await pump(hooks, page.render)
     assert.equal(checks.length, 1)
     assert.equal(mutations, 0, 'a failing check must not write')
-    const modal = openModal(page.tree(), stubs)
+    const modal = openModal(page.tree(), mod)
     assert.ok(modal !== undefined, 'the failed check must ask through a dialog')
     assert.equal(modal.props.title, 'dialog.saveAnyway.title')
     assert.match(modal.props.description, /error\.engineDown/)
     // 保存按钮不改字：弹窗里的「仍然保存」才是那个第二下。
-    assert.equal(page.tree().props.labels.save, 'action.save')
+    assert.equal(labelOf(saveButton(page.tree())), 'action.save')
 
     // 弹窗里选「仍然保存」：用户已经知道引擎不可用，按他说的写。
     modalButton(modal, 'action.saveAnyway').props.onClick()
@@ -678,7 +762,7 @@ test('a failing save check asks in a dialog before writing anyway', async () => 
 
 test('a rejected draft gets a dialog without a force-save way out', async () => {
   const hooks = liveHooks()
-  const { mod, stubs } = loadBundle({ hooks: hooks.react })
+  const { mod } = loadBundle({ hooks: hooks.react })
   const originalFetch = globalThis.fetch
   let mutations = 0
   globalThis.fetch = async (url) => {
@@ -692,15 +776,13 @@ test('a rejected draft gets a dialog without a force-save way out', async () => 
     page.render()
     await page.settle(() => sectionTitles(page.tree()).length > 0)
 
-    const esPath = fieldNode(page.tree(), 'files.everything.esPath')
-    assert.ok(esPath !== undefined, 'the es.exe path field must be on the page')
-    esPath.props.onEdit('C:/nope/es.exe')
+    editValue(page.tree(), 'files.everything.esPath', 'C:/nope/es.exe')
     await pump(hooks, page.render)
 
-    page.tree().props.onSave()
+    saveButton(page.tree()).props.onClick()
     await pump(hooks, page.render)
     assert.equal(mutations, 0)
-    const modal = openModal(page.tree(), stubs)
+    const modal = openModal(page.tree(), mod)
     assert.ok(modal !== undefined, 'a rejected draft must be explained in a dialog')
     // 硬错是「没法保存」+ 原因，不是页内那句「…，没有写入。」。
     assert.equal(modal.props.title, 'dialog.blocked.title')
@@ -708,7 +790,7 @@ test('a rejected draft gets a dialog without a force-save way out', async () => 
     assert.equal(modal.props.description, 'error.pathMissingpunct.fullStop')
     assert.equal(modalButton(modal, 'action.saveAnyway'), undefined, 'a hard error must not offer a force save')
     // 再按保存也不会写：结论没变。
-    page.tree().props.onSave()
+    saveButton(page.tree()).props.onClick()
     await pump(hooks, page.render)
     assert.equal(mutations, 0)
   } finally {
@@ -716,65 +798,147 @@ test('a rejected draft gets a dialog without a force-save way out', async () => 
   }
 })
 
-test('without Modal the page falls back to the in-page confirmation', async () => {
+test('the reset confirmation is the page-drawn dialog, not a host component', async () => {
+  // 弹窗换成页面自己的 `Dialog` 后，结构断言要跟到那一层：role=dialog、aria-modal、标题名。
+  const { mod } = loadBundle()
+  const rendered = mod.Dialog({
+    id: 'plugin-config-local-search-dialog-reset',
+    title: 'dialog.reset.title',
+    closeLabel: 'action.close',
+    description: 'dialog.reset.hint',
+    footer: [],
+    onClose: () => {},
+  })
+  const card = findElement(rendered, (node) => node.props?.role === 'dialog')
+  assert.ok(card !== undefined, 'the dialog must expose itself to assistive tech')
+  assert.equal(card.props['aria-modal'], 'true')
+  assert.equal(card.props.id, 'plugin-config-local-search-dialog-reset')
+  assert.equal(card.props['aria-label'], 'dialog.reset.title')
+  assert.equal(flatText(findElement(rendered, (node) => node.type === 'h2')), 'dialog.reset.title')
+  // Esc 与遮罩点击都会走 onClose：遮罩是那个 aria-hidden 的层。
+  const mask = findElement(rendered, (node) => node.props?.['aria-hidden'] === 'true')
+  assert.equal(typeof mask.props.onClick, 'function')
+})
+
+test('a deployment without a settings namespace says so instead of drawing a dead form', () => {
+  const { mod } = loadBundle()
+  const tree = mod.ConfigPage({ t: (key) => key, form: undefined, view: 'page' })
+  assert.equal(tree.type, 'p')
+  assert.equal(tree.props.role, 'status')
+  assert.equal(flatText(tree), 'deploy.unavailable')
+})
+
+test('the dialog names itself, describes itself, and lets its body announce changes', () => {
+  // 读屏进入对话框时先念 aria-label，再念 aria-describedby；正文后面会自己变（探测中 → 结果），
+  // 所以它是一个 live region，不用用户去 Tab 找。
+  const { mod } = loadBundle()
+  const tree = mod.Dialog({
+    id: 'd',
+    title: 'dialog.reset.title',
+    closeLabel: 'action.close',
+    description: 'dialog.reset.hint',
+    children: 'body',
+    footer: [],
+    onClose: () => {},
+  })
+  const card = findElement(tree, (node) => node.props?.role === 'dialog')
+  assert.equal(card.props['aria-label'], 'dialog.reset.title')
+  assert.equal(card.props['aria-describedby'], 'd-description')
+  const description = findElement(tree, (node) => node.props?.id === 'd-description')
+  assert.equal(flatText(description), 'dialog.reset.hint')
+  const body = findElement(tree, (node) => node.props?.['aria-live'] === 'polite')
+  assert.equal(flatText(body), 'body')
+  // 没有说明时不挂一个指向空节点的 describedby。
+  const bare = mod.Dialog({ id: 'e', title: 't', closeLabel: 'c', footer: [], onClose: () => {} })
+  assert.equal('aria-describedby' in findElement(bare, (node) => node.props?.role === 'dialog').props, false)
+})
+
+test('the dialog moves focus in, traps Tab, closes on Escape, and returns focus', () => {
+  // 回归：初始焦点在容器上时 Shift+Tab 会逃出弹窗；关闭后焦点留在被卸载的树上。
+  const focus = []
+  const first = { focus: () => focus.push('first') }
+  const last = { focus: () => focus.push('last') }
+  const card = {
+    querySelector: () => first,
+    querySelectorAll: () => [first, last],
+    focus: () => focus.push('card'),
+  }
+  const trigger = { focus: () => focus.push('trigger') }
+  const listeners = []
+  const win = {
+    addEventListener: (type, fn) => { listeners.push({ type, fn }) },
+    removeEventListener: () => {},
+  }
+  const doc = { activeElement: trigger, getElementById: () => card }
+  const hooks = effectHooks()
+  const { mod } = loadBundle({ hooks: hooks.react, window: win })
+  let closed = 0
+  let prevented = 0
+  const preventDefault = () => { prevented += 1 }
+  return withGlobals({ document: doc }, () => {
+    const tree = mod.Dialog({
+      id: 'd',
+      title: 't',
+      closeLabel: 'c',
+      footer: [],
+      onClose: () => { closed += 1 },
+    })
+    // 打开：焦点先落到第一个可聚焦控件，不是容器。
+    assert.deepEqual(focus, ['first'])
+    // Escape 由 window 监听器接住。
+    const keydown = listeners.find((entry) => entry.type === 'keydown')
+    assert.equal(typeof keydown?.fn, 'function')
+    keydown.fn({ key: 'Escape' })
+    assert.equal(closed, 1)
+    // 容器拿着焦点时 Shift+Tab 回绕到最后一个控件；从 last 往前也一样。
+    const cardNode = findElement(tree, (node) => node.props?.role === 'dialog')
+    doc.activeElement = card
+    cardNode.props.onKeyDown({ key: 'Tab', shiftKey: true, preventDefault })
+    assert.equal(focus.at(-1), 'last')
+    doc.activeElement = last
+    cardNode.props.onKeyDown({ key: 'Tab', shiftKey: false, preventDefault })
+    assert.equal(focus.at(-1), 'first')
+    assert.equal(prevented, 2, 'both wraps must stop the browser default')
+    // 关闭（卸载）：焦点回到打开它的那个按钮。
+    for (const cleanup of hooks.cleanups) cleanup()
+    assert.equal(focus.at(-1), 'trigger')
+  })
+})
+
+test('leaving the page view drops the draft instead of keeping it', async () => {
+  // 回归：page → summary 时 ConfigPage 不卸载，草稿必须在 view 变化时清掉。
   const hooks = liveHooks()
-  const { mod } = loadBundle({ hooks: hooks.react, omit: 'Modal' })
-  const originalFetch = globalThis.fetch
-  let mutations = 0
-  globalThis.fetch = async (url) => {
+  const { mod } = loadBundle({ hooks: hooks.react })
+  let view = 'page'
+  await withFetch(async (url) => {
     const target = String(url)
     if (target.includes('/describe')) return { ok: true, status: 200, json: async () => describeConfig() }
-    return {
-      ok: true,
-      status: 200,
-      json: async () => ({ ok: false, engines: { everything: { ok: true }, anytxt: { ok: false, code: 'ANYTXT_DOWN' } } }),
-    }
-  }
-  try {
-    const page = mountPage(mod, hooks, { state: { value: {}, user: {}, writable: true }, mutate: async () => { mutations += 1; return true } })
+    return { ok: true, status: 200, json: async () => ({ ok: true, engines: {} }) }
+  }, async () => {
+    const page = mountPage(mod, hooks, {
+      state: { value: {}, user: {}, writable: true },
+      mutate: async () => true,
+    }, () => view)
     page.render()
     await page.settle(() => sectionTitles(page.tree()).length > 0)
+    editValue(page.tree(), 'files.everything.esPath', 'C:/typed/es.exe')
+    await pump(hooks, page.render)
+    assert.equal(fieldNode(page.tree(), 'files.everything.esPath').props.value, 'C:/typed/es.exe')
 
-    const endpoint = fieldNode(page.tree(), 'content.anytxt.url')
-    endpoint.props.onEdit('http://127.0.0.1:9999')
+    view = 'summary'
+    page.render()
     await pump(hooks, page.render)
-
-    // 没有弹窗就还是老样子：一行红字，保存按钮变成「仍然保存」。
-    page.tree().props.onSave()
-    await pump(hooks, page.render)
-    assert.equal(mutations, 0)
-    assert.match(flatText(page.tree()), /error\.engineDown/)
-    assert.equal(page.tree().props.labels.save, 'action.saveAnyway')
-    page.tree().props.onSave()
-    await pump(hooks, page.render)
-    assert.equal(mutations, 1)
-
-    // 重置也还是「点两下」：第一下换成确认按钮，第二下才写。
-    const resetEntry = () => findElement(page.tree(), (node) => node.type !== undefined
-      && Array.isArray(node.children) && node.children.join('') === 'action.reset')
-    resetEntry().props.onClick()
-    await pump(hooks, page.render)
-    assert.equal(mutations, 1, 'the first press only asks')
-    const confirm = () => findElement(page.tree(), (node) => Array.isArray(node.children) && node.children.join('') === 'action.resetConfirm')
-    assert.ok(confirm() !== undefined, 'the button must ask again')
-    confirm().props.onClick()
-    await pump(hooks, page.render)
-    assert.equal(mutations, 2)
-  } finally {
-    globalThis.fetch = originalFetch
-  }
-})
-
-test('a primitive missing from an older deployment falls back instead of throwing', () => {
-  const { mod } = loadBundle({ omit: 'SegmentedControl' })
-  const tree = mod.ConfigPage({ t: (key) => key, form: { state: { value: {}, user: {} } }, view: 'page' })
-  assert.equal(tree.type, 'p')
-  assert.equal(flatText(tree), 'deploy.primitivesMissing')
+    assert.match(flatText(page.tree()), /description/)
+    view = 'page'
+    page.render()
+    await page.settle(() => sectionTitles(page.tree()).length > 0)
+    assert.equal(fieldNode(page.tree(), 'files.everything.esPath').props.value, '', 'the draft must not come back')
+  })
 })
 
 test('fields carry no badge or per-field reset; one reset row serves the whole table', async () => {
   const hooks = liveHooks()
-  const { mod, stubs } = loadBundle({ hooks: hooks.react })
+  const { mod } = loadBundle({ hooks: hooks.react })
   const originalFetch = globalThis.fetch
   globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => describeConfig() })
   try {
@@ -789,7 +953,7 @@ test('fields carry no badge or per-field reset; one reset row serves the whole t
       if (Array.isArray(node)) { node.forEach(walk); return }
       if (typeof node !== 'object') return
       if (typeof node.props?.id === 'string' && node.props.id.startsWith('plugin-config-local-search-')) fields.push(node)
-      if (node.type === stubs['@deepseek-ai/dsh-client-ui-primitives'].Button) buttons.push(node)
+      if (node.type === 'button') buttons.push(node)
       walk(node.children)
       walk(node.props?.children)
     }
@@ -803,9 +967,9 @@ test('fields carry no badge or per-field reset; one reset row serves the whole t
     const labels = buttons.map(labelOf)
     // 只剩一个入口：描述正下方那个实心按钮；诊断是另一个动词，不算重置。
     assert.deepEqual(labels.filter((label) => label === 'action.reset'), ['action.reset'])
-    const resetButtons = buttons.filter((button) => labelOf(button) === 'action.reset')
-    assert.deepEqual(resetButtons.map((button) => button.props.variant), ['primary'])
-    const topLevel = page.tree().props.children
+    const resetButton = buttonWithLabel(page.tree(), 'action.reset')
+    assert.equal(resetButton.props.style.background, 'var(--dsw-alias-button-primary-fill)')
+    const topLevel = rootChildren(page.tree())
     // 入口和诊断按钮同一行，行内顺序固定：先重置，后诊断。
     assert.equal(topLevel[0].props.key, 'actions')
     assert.deepEqual(topLevel[0].children.map(labelOf), ['action.reset', 'diagnose.copy'])
@@ -820,7 +984,7 @@ test('fields carry no badge or per-field reset; one reset row serves the whole t
 
 test('the reset button asks in a dialog, then writes one atomic re-setup', async () => {
   const hooks = liveHooks()
-  const { mod, stubs } = loadBundle({ hooks: hooks.react })
+  const { mod } = loadBundle({ hooks: hooks.react })
   const originalFetch = globalThis.fetch
   const writes = []
   const probed = {
@@ -840,15 +1004,14 @@ test('the reset button asks in a dialog, then writes one atomic re-setup', async
     page.render()
     await page.settle(() => sectionTitles(page.tree()).length > 0)
 
-    const resetButton = () => findElement(page.tree(), (node) => node.type !== undefined
-      && Array.isArray(node.children) && node.children.join('') === 'action.reset')
+    const resetButton = () => buttonWithLabel(page.tree(), 'action.reset')
 
     assert.ok(resetButton() !== undefined, 'the reset entry must be on the page')
     resetButton().props.onClick()
     await pump(hooks, page.render)
     // 先问一次：没写，弹窗里说清会清什么。
     assert.equal(writes.length, 0)
-    const modal = openModal(page.tree(), stubs)
+    const modal = openModal(page.tree(), mod)
     assert.ok(modal !== undefined, 'the reset must confirm in a dialog')
     assert.equal(modal.props.title, 'dialog.reset.title')
     assert.equal(modal.props.description, 'dialog.reset.hint')
@@ -875,7 +1038,7 @@ test('the reset button asks in a dialog, then writes one atomic re-setup', async
 
 test('the test connection result lives in a dialog that can probe again', async () => {
   const hooks = liveHooks()
-  const { mod, stubs } = loadBundle({ hooks: hooks.react })
+  const { mod } = loadBundle({ hooks: hooks.react })
   const originalFetch = globalThis.fetch
   let probes = 0
   globalThis.fetch = async (url) => {
@@ -891,21 +1054,19 @@ test('the test connection result lives in a dialog that can probe again', async 
 
     // 测试控件挂在内容节的页脚（`Section` 在这里只是个元素，页脚是 prop，不会出现在 children 里）。
     const content = findElement(page.tree(), (node) => node.props?.title === 'section.content')
-    const testButton = findElement(content.props.footer, (node) => node.type === stubs['@deepseek-ai/dsh-client-ui-primitives'].Button)
+    const testButton = findElement(content.props.footer, (node) => node.type === 'button')
     assert.ok(testButton !== undefined, 'the test control must be on the page')
     testButton.props.onClick()
     await pump(hooks, page.render)
 
     assert.equal(probes, 1)
-    const modal = openModal(page.tree(), stubs)
+    const modal = openModal(page.tree(), mod)
     assert.ok(modal !== undefined, 'the result must open in a dialog')
     assert.equal(modal.props.title, 'action.test')
     // 正文就是一个两行的无序列表：一行一个引擎，没有地址行、没有说明段。
     assert.equal(modal.props.description, undefined)
     const list = findElement(modal.props.children, (node) => node.type === 'ul')
     assert.ok(list !== undefined, 'the result must be a list')
-    // 壳子给 `.body` 固定加 20px 上边距；没有 description 时用负边距拉回去，标题下不留空档。
-    assert.equal(modal.props.children.props.style.marginTop, '-20px')
     assert.match(flatText(list), /status\.everything\.ok · 1\.5\.0/)
     assert.match(flatText(list), /status\.anytxt\.ok/)
     // 结论只出现一次：弹窗之外不再留一份页内结果。
@@ -1010,13 +1171,13 @@ test('saving on a POSIX host keeps the paths the user typed', async () => {
     page.render()
     await page.settle(() => sectionTitles(page.tree()).length > 0)
 
-    const edit = (key, text) => fieldNode(page.tree(), key).props.onEdit(text)
+    const edit = (key, text) => editValue(page.tree(), key, text)
     edit('scopes.workspaceRoot', '/home/me')
     edit('scopes.allRoots', '/home/a; /home/b ;')
     edit('files.everything.esPath', '/opt/es/es')
     await pump(hooks, page.render)
 
-    page.tree().props.onSave()
+    saveButton(page.tree()).props.onClick()
     await pump(hooks, page.render)
 
     const written = Object.fromEntries((ops ?? []).map((op) => [op.path.join('.'), op.value]))
@@ -1054,13 +1215,13 @@ test('the Host answer is refilled into the draft before it is written', async ()
     page.render()
     await page.settle(() => sectionTitles(page.tree()).length > 0)
 
-    const edit = (key, text) => fieldNode(page.tree(), key).props.onEdit(text)
+    const edit = (key, text) => editValue(page.tree(), key, text)
     edit('files.everything.esPath', 'c:/tools/es.exe')
     edit('scopes.workspaceRoot', 'd:/alpha/')
     edit('scopes.allRoots', 'e:/beta/')
     await pump(hooks, page.render)
 
-    page.tree().props.onSave()
+    saveButton(page.tree()).props.onClick()
     await pump(hooks, page.render)
 
     const written = Object.fromEntries((ops ?? []).map((op) => [op.path.join('.'), op.value]))
@@ -1087,13 +1248,13 @@ test('saving a path field writes the standard spelling when the Host does not an
     page.render()
     await page.settle(() => sectionTitles(page.tree()).length > 0)
 
-    const edit = (key, text) => fieldNode(page.tree(), key).props.onEdit(text)
+    const edit = (key, text) => editValue(page.tree(), key, text)
     edit('files.everything.esPath', 'c:/tools/es.exe')
     edit('scopes.workspaceRoot', 'd:/alpha/')
     edit('scopes.allRoots', 'd:/a/; e:\\b ;')
     await pump(hooks, page.render)
 
-    page.tree().props.onSave()
+    saveButton(page.tree()).props.onClick()
     await pump(hooks, page.render)
 
     const written = Object.fromEntries((ops ?? []).map((op) => [op.path.join('.'), op.value]))
@@ -1107,7 +1268,7 @@ test('saving a path field writes the standard spelling when the Host does not an
 
 test('the test control sends the es.exe path from the field', async () => {
   const hooks = liveHooks()
-  const { mod, stubs } = loadBundle({ hooks: hooks.react })
+  const { mod } = loadBundle({ hooks: hooks.react })
   const originalFetch = globalThis.fetch
   let asked = ''
   globalThis.fetch = async (url) => {
@@ -1122,18 +1283,18 @@ test('the test control sends the es.exe path from the field', async () => {
     page.render()
     await page.settle(() => sectionTitles(page.tree()).length > 0)
 
-    fieldNode(page.tree(), 'files.everything.esPath').props.onEdit('C:/nope/es.exe1')
+    editValue(page.tree(), 'files.everything.esPath', 'C:/nope/es.exe1')
     await pump(hooks, page.render)
 
     const content = findElement(page.tree(), (node) => node.props?.title === 'section.content')
-    const button = findElement(content.props.footer, (node) => node.type === stubs['@deepseek-ai/dsh-client-ui-primitives'].Button)
+    const button = findElement(content.props.footer, (node) => node.type === 'button')
     button.props.onClick()
     await pump(hooks, page.render)
 
     const params = new URL(asked, 'http://localhost').searchParams
     assert.equal(params.get(mod.DRAFT_PATH_PARAM), 'C:\\nope\\es.exe1')
     // 单行结论走 description，和别的弹窗正文同一个位置、同一个字号。
-    const modal = openModal(page.tree(), stubs)
+    const modal = openModal(page.tree(), mod)
     assert.equal(modal.props.description, 'error.pathMissingpunct.fullStop')
     assert.equal(modal.props.children, undefined)
   } finally {
@@ -1159,10 +1320,10 @@ test('a path field asks the Host on blur and flags what is missing', async () =>
 
     const id = 'scopes.workspaceRoot'
     const field = () => fieldNode(page.tree(), id)
-    field().props.onEdit('C:/nope')
+    editValue(page.tree(), id, 'C:/nope')
     await pump(hooks, page.render)
 
-    // 原件没有 onBlur：失焦挂在外层那个格子上（focusout 会从输入框冒上来）。
+    // 失焦钩子挂在外层那个格子上（focusout 会从输入框冒上来）。
     const cell = fieldCell(page.tree(), id)
     assert.ok(cell !== undefined, 'the field cell must carry the blur hook')
     cell.props.onBlur()
@@ -1171,13 +1332,14 @@ test('a path field asks the Host on blur and flags what is missing', async () =>
     assert.match(asked, /checkOnly=1/, 'the blur check must not spend an es.exe spawn')
     // 发出去的草稿已经是平台的标准写法：`C:/nope` → `C:\nope`。
     assert.equal(new URL(asked, 'http://localhost').searchParams.get(mod.DRAFT_DIR_PARAM), 'C:\\nope')
-    assert.equal(field().props.invalid, true)
-    assert.equal(field().props.invalidLabel, 'error.invalidDir')
+    assert.equal(field().props['aria-invalid'], true)
+    assert.equal(flatText(fieldMessage(page.tree(), id)), 'error.invalidDir')
 
     // 值一改，红字就收回。
-    field().props.onEdit('C:/nope2')
+    editValue(page.tree(), id, 'C:/nope2')
     await pump(hooks, page.render)
-    assert.equal(field().props.invalid, false)
+    assert.equal(field().props['aria-invalid'], undefined)
+    assert.equal(flatText(fieldMessage(page.tree(), id)), 'field.workspaceRoot.hint')
   } finally {
     globalThis.fetch = originalFetch
   }
@@ -1204,22 +1366,22 @@ test('the Anytxt address is checked on blur too, without a request', async () =>
     const cell = () => fieldCell(page.tree(), id)
 
     // 边打字不标红：失焦才判。
-    field().props.onEdit('http://example.com:9920')
+    editValue(page.tree(), id, 'http://example.com:9920')
     await pump(hooks, page.render)
-    assert.equal(field().props.invalid, false)
+    assert.equal(field().props['aria-invalid'], undefined)
 
     cell().props.onBlur()
     await pump(hooks, page.render)
-    assert.equal(field().props.invalid, true)
-    assert.equal(field().props.invalidLabel, 'error.invalidLocal')
+    assert.equal(field().props['aria-invalid'], true)
+    assert.equal(flatText(fieldMessage(page.tree(), id)), 'error.invalidLocal')
     assert.equal(asked, 0, 'a local-address check needs no request')
 
     // 换回本机地址再失焦，红字收回。
-    field().props.onEdit('http://127.0.0.1:9920')
+    editValue(page.tree(), id, 'http://127.0.0.1:9920')
     await pump(hooks, page.render)
     cell().props.onBlur()
     await pump(hooks, page.render)
-    assert.equal(field().props.invalid, false)
+    assert.equal(field().props['aria-invalid'], undefined)
   } finally {
     globalThis.fetch = originalFetch
   }
@@ -1243,13 +1405,13 @@ test('a directory field says when the path is actually a file', async () => {
     const field = () => fieldNode(page.tree(), id)
     const cell = () => fieldCell(page.tree(), id)
 
-    field().props.onEdit('D:\\Alpha\\我的项目\\drawio a')
+    editValue(page.tree(), id, 'D:\\Alpha\\我的项目\\drawio a')
     await pump(hooks, page.render)
     cell().props.onBlur()
     await pump(hooks, page.render)
 
-    assert.equal(field().props.invalid, true)
-    assert.equal(field().props.invalidLabel, 'error.invalidNotDir')
+    assert.equal(field().props['aria-invalid'], true)
+    assert.equal(flatText(fieldMessage(page.tree(), id)), 'error.invalidNotDir')
   } finally {
     globalThis.fetch = originalFetch
   }
@@ -1257,7 +1419,7 @@ test('a directory field says when the path is actually a file', async () => {
 
 test('the test control explains a path that is a directory, not a file', async () => {
   const hooks = liveHooks()
-  const { mod, stubs } = loadBundle({ hooks: hooks.react })
+  const { mod } = loadBundle({ hooks: hooks.react })
   const originalFetch = globalThis.fetch
   globalThis.fetch = async (url) => {
     const target = String(url)
@@ -1268,16 +1430,15 @@ test('the test control explains a path that is a directory, not a file', async (
     const page = mountPage(mod, hooks)
     page.render()
     await page.settle(() => sectionTitles(page.tree()).length > 0)
-    fieldNode(page.tree(), 'files.everything.esPath').props.onEdit('C:/Tools')
+    editValue(page.tree(), 'files.everything.esPath', 'C:/Tools')
     await pump(hooks, page.render)
 
     const content = findElement(page.tree(), (node) => node.props?.title === 'section.content')
-    findElement(content.props.footer, (node) => node.type === stubs['@deepseek-ai/dsh-client-ui-primitives'].Button)
-      .props.onClick()
+    findElement(content.props.footer, (node) => node.type === 'button').props.onClick()
     await pump(hooks, page.render)
 
     // 「是个目录」和「不存在」是两种改法，弹窗不能都说「找不到文件」。
-    const modal = openModal(page.tree(), stubs)
+    const modal = openModal(page.tree(), mod)
     assert.equal(modal.props.description, 'error.pathNotFilepunct.fullStop')
   } finally {
     globalThis.fetch = originalFetch
@@ -1300,14 +1461,14 @@ test('clearing a field stages an unset instead of an empty override', async () =
     await page.settle(() => sectionTitles(page.tree()).length > 0)
 
     const field = () => fieldNode(page.tree(), 'files.everything.esPath')
-    field().props.onEdit('C:/tools/es.exe')
+    editValue(page.tree(), 'files.everything.esPath', 'C:/tools/es.exe')
     await pump(hooks, page.render)
     // 清空：既显示成空串（不把旧值弹回来），也不写一个空覆盖值。
-    field().props.onEdit('')
+    editValue(page.tree(), 'files.everything.esPath', '')
     await pump(hooks, page.render)
-    assert.equal(field().props.text, '')
+    assert.equal(field().props.value, '')
 
-    page.tree().props.onSave()
+    saveButton(page.tree()).props.onClick()
     await pump(hooks, page.render)
     assert.deepEqual(ops, [{ op: 'unset', path: ['files', 'everything', 'esPath'] }])
   } finally {
@@ -1359,13 +1520,13 @@ test('both dictionaries carry every key the Host describe asks the page to rende
   // 页面自己说出来的那些键：加载 / 失败 / 保存 / 弹窗 / 探测结果 / 右下角提示卡 / 诊断 / 另一台机器。
   for (const key of [
     'description', 'note', 'item.label', 'describe.loading', 'describe.failed', 'autoconfig.failed', 'action.retry',
-    'deploy.unavailable', 'deploy.primitivesMissing', 'deploy.readOnly', 'error.saveFailed', 'action.save', 'action.saving',
+    'deploy.unavailable', 'deploy.readOnly', 'error.saveFailed', 'action.save', 'action.saving',
     'error.invalidValue', 'error.invalidNumber', 'error.invalidFile', 'error.invalidDir', 'error.invalidNotFile',
     'error.invalidNotDir', 'error.invalidLocal',
-    'action.saveAnyway', 'dialog.saveAnyway.title', 'dialog.blocked.title', 'error.engineDown', 'error.noWrite',
+    'action.saveAnyway', 'dialog.saveAnyway.title', 'dialog.blocked.title', 'error.engineDown',
     'punct.listSeparator', 'punct.colon', 'punct.fullStop',
     'error.pathMissing', 'error.pathNotFile', 'error.dirMissing', 'error.dirNotDir', 'error.endpointInvalid',
-    'action.close', 'action.cancel', 'action.reset', 'action.resetConfirm', 'dialog.reset.title', 'dialog.reset.hint',
+    'action.close', 'action.cancel', 'action.reset', 'dialog.reset.title', 'dialog.reset.hint',
     'action.resetting', 'reset.done', 'reset.failed',
     'action.test', 'action.testing', 'action.testAgain', 'test.hint', 'error.testLocalOnly', 'error.testFailed',
     'status.everything.ok', 'status.everything.down', 'status.anytxt.ok', 'status.anytxt.down',
@@ -1658,7 +1819,7 @@ test('the engine card names each failed backend and its own fix', () => {
 
 test('closing the card takes one press and removes it for this page', () => {
   const hooks = liveHooks()
-  const { mod, stubs } = loadBundle({ hooks: hooks.react })
+  const { mod } = loadBundle({ hooks: hooks.react })
   let closed = 0
   const props = {
     t: (key) => key,
@@ -1674,42 +1835,18 @@ test('closing the card takes one press and removes it for this page', () => {
   const card = render()
   const button = findElement(card, (node) => node.props?.['aria-label'] === 'notice.close')
   assert.ok(button !== undefined, 'the close control needs a name for screen readers')
-  // 有 primitives 就用它的 `Button`：颜色、焦点环、主题都跟壳子走。
-  assert.equal(button.type, stubs['@deepseek-ai/dsh-client-ui-primitives'].Button)
+  // 关闭按钮是页面自己的原生按钮：这张卡不再向宿主借控件。
+  assert.equal(button.type, 'button')
   button.props.onClick()
   assert.equal(closed, 1, 'one press closes once')
   assert.equal(render(), null, 'the card is gone for this page')
-})
-
-test('without primitives the card still shows, with a native close button', () => {
-  const warnings = []
-  const originalWarn = console.warn
-  console.warn = (message) => { warnings.push(String(message)) }
-  let mod
-  try {
-    ({ mod } = loadBundle({ primitivesModule: false }))
-  } finally {
-    console.warn = originalWarn
-  }
-  let closed = 0
-  const card = mod.EngineCard({ t: (key) => key, failures: [{ engine: 'anytxt' }], onClose: () => { closed += 1 } })
-  // 这张卡本来就是「壳子缺东西」时才最需要出现：控件缺了也画得出来。
-  assert.equal(card.type, 'div')
-  assert.equal(card.props.role, 'status')
-  assert.match(flatText(card), /status\.anytxt\.down/)
-  const button = findElement(card, (node) => node.props?.['aria-label'] === 'notice.close')
-  assert.equal(button.type, 'button')
-  assert.equal(button.props.type, 'button')
-  button.props.onClick()
-  assert.equal(closed, 1)
-  assert.equal(warnings.length, 1)
 })
 
 test('a failing startup check mounts the card, and a still-broken engine keeps it', async (t) => {
   // 启动检查的节奏（1.5s 轮询、20s 自愈）靠假时钟推进，测试不该真的等。
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const hooks = liveHooks()
-  const { mod, stubs } = loadBundle({ hooks: hooks.react })
+  const { mod } = loadBundle({ hooks: hooks.react })
   const { ctx, registered, disposeAll } = fakeContext()
   // 关闭状态按标签页记（刷新/HMR 之后还认），但不许往里写别的东西。
   const stored = new Map()
@@ -1744,8 +1881,7 @@ test('a failing startup check mounts the card, and a still-broken engine keeps i
     }
   }
   try {
-    // 0.4 不再用 `Toast`：壳子里没有它，卡照样要出来（`loadBundle` 根本没提供这个 primitive）。
-    assert.equal(stubs['@deepseek-ai/dsh-client-ui-primitives'].Toast, undefined)
+    // 卡由插件自绘：不依赖壳子的 `Toast`，也不依赖任何宿主控件。
     mod.apply(ctx)
     // 启动检查在 Host 侧异步跑：页面先等 1.5s 那一次 describe。
     t.mock.timers.tick(1500)
@@ -2062,7 +2198,7 @@ test('a clean or disabled startup check mounts no card at all', async (t) => {
 
 test('the diagnose button fetches the Host text and opens a copy dialog', async () => {
   const hooks = liveHooks()
-  const { mod, stubs } = loadBundle({ hooks: hooks.react })
+  const { mod } = loadBundle({ hooks: hooks.react })
   const text = 'dsh-local-search 0.4.0\ndsh 0.2.1-rc.5\nshell=browser profile=desktop remote=no'
   const asked = []
   const written = []
@@ -2083,9 +2219,10 @@ test('the diagnose button fetches the Host text and opens a copy dialog', async 
     assert.ok(!flatText(page.tree()).includes('remote.note'))
 
     const diagnoseButton = findElement(page.tree(), (node) => labelOf(node) === 'diagnose.copy'
-      && node.type === stubs['@deepseek-ai/dsh-client-ui-primitives'].Button)
+      && node.type === 'button')
     assert.ok(diagnoseButton !== undefined, 'the page needs a copy-diagnostics button')
-    assert.equal(diagnoseButton.props.variant, 'outline')
+    // 次级动作：描边样式，不是实心主按钮。
+    assert.match(diagnoseButton.props.style.boxShadow, /border-l3/)
     diagnoseButton.props.onClick()
     await pump(hooks, page.render)
 
@@ -2098,7 +2235,7 @@ test('the diagnose button fetches the Host text and opens a copy dialog', async 
     assert.equal(params.get('remote'), 'no', 'a loopback host is not another machine')
     assert.equal(params.get('dsh'), '0.2.1-rc.5')
 
-    const modal = openModal(page.tree(), stubs)
+    const modal = openModal(page.tree(), mod)
     assert.ok(modal !== undefined, 'the text must open in a dialog')
     assert.equal(modal.props.title, 'diagnose.title')
     // 可全选的 textarea：只读，值是 Host 那份文本，复制按钮在弹窗页脚。
@@ -2116,7 +2253,7 @@ test('the diagnose button fetches the Host text and opens a copy dialog', async 
     modalButton(modal, 'diagnose.copyAction').props.onClick()
     await pump(hooks, page.render)
     assert.deepEqual(written, [text], 'the copy button writes the text to the clipboard')
-    const copied = openModal(page.tree(), stubs)
+    const copied = openModal(page.tree(), mod)
     assert.ok(modalButton(copied, 'diagnose.copied') !== undefined, 'the button says it was copied')
     // 文本还在，用户随时能再复制一次。
     assert.equal(findElement(copied.props.children, (node) => node.type === 'textarea').props.value, text)
@@ -2125,7 +2262,7 @@ test('the diagnose button fetches the Host text and opens a copy dialog', async 
 
 test('a refused clipboard says so instead of failing silently, and a remote host is called out', async () => {
   const hooks = liveHooks()
-  const { mod, stubs } = loadBundle({ hooks: hooks.react })
+  const { mod } = loadBundle({ hooks: hooks.react })
   const asked = []
   await withGlobals({
     location: { hostname: '192.168.1.20' },
@@ -2143,7 +2280,7 @@ test('a refused clipboard says so instead of failing silently, and a remote host
     assert.match(flatText(page.tree()), /remote\.note/)
 
     findElement(page.tree(), (node) => labelOf(node) === 'diagnose.copy'
-      && node.type === stubs['@deepseek-ai/dsh-client-ui-primitives'].Button).props.onClick()
+      && node.type === 'button').props.onClick()
     await pump(hooks, page.render)
 
     const params = new URL(asked[0], 'http://localhost').searchParams
@@ -2151,11 +2288,11 @@ test('a refused clipboard says so instead of failing silently, and a remote host
     // 没有 `window.__DSH_BOOT__` 时整段省略，不写 unknown= 占位。
     assert.equal(params.get('dsh'), null)
 
-    const modal = openModal(page.tree(), stubs)
+    const modal = openModal(page.tree(), mod)
     modalButton(modal, 'diagnose.copyAction').props.onClick()
     await pump(hooks, page.render)
 
-    const refused = openModal(page.tree(), stubs)
+    const refused = openModal(page.tree(), mod)
     // 被拒时不能只弹一句失败：文本还留在可选中的 textarea 里，另外说清怎么手动复制。
     assert.match(flatText(refused.props.children), /diagnose\.copyFailed/)
     assert.equal(findElement(refused.props.children, (node) => node.type === 'textarea').props.value, 'diagnostics')
@@ -2186,7 +2323,7 @@ test('the startup check is described as a flag field and saved as a boolean', as
     [['checkEnginesOnStart', 'flag', 'field.checkEnginesOnStart.label']])
 
   const hooks = liveHooks()
-  const { mod, stubs } = loadBundle({ hooks: hooks.react })
+  const { mod } = loadBundle({ hooks: hooks.react })
   let ops
   await withFetch(async (url) => {
     const target = String(url)
@@ -2200,64 +2337,32 @@ test('the startup check is described as a flag field and saved as a boolean', as
     page.render()
     await page.settle(() => sectionTitles(page.tree()).length > 0)
 
-    // 桩不会展开函数组件，所以按标识找到宿主节点，再像 React 那样把它展开成 Switch。
+    // 桩不会展开函数组件，所以按标识找到宿主节点，再像 React 那样把它展开成开关。
     const host = findElement(page.tree(), (node) => node.type === mod.FlagField)
     assert.ok(host !== undefined, 'the startup section must render the flag field')
     assert.equal(host.props.value, true, 'the saved value decides the initial state')
     const expanded = mod.FlagField(host.props)
-    const toggle = findElement(expanded, (node) => node.type === stubs['@deepseek-ai/dsh-client-ui-primitives'].Switch)
-    assert.ok(toggle !== undefined, 'a deployment with Switch renders the flag with it')
+    const toggle = findElement(expanded, (node) => node.props?.role === 'switch')
+    assert.ok(toggle !== undefined, 'the page draws its own switch')
     assert.equal(toggle.props.id, 'plugin-config-local-search-checkEnginesOnStart')
-    assert.equal(toggle.props.label, 'field.checkEnginesOnStart.label')
-    assert.equal(toggle.props.checked, true)
-    assert.equal(typeof toggle.props.onChange, 'function')
+    assert.equal(toggle.props['aria-label'], 'field.checkEnginesOnStart.label')
+    assert.equal(toggle.props['aria-checked'], true)
+    assert.equal(typeof toggle.props.onClick, 'function')
 
     // 改它 = 一条 `set`，值是布尔——不是 "true"、也不是 1。
-    toggle.props.onChange(false)
+    toggle.props.onClick()
     await pump(hooks, page.render)
-    page.tree().props.onSave()
+    saveButton(page.tree()).props.onClick()
     await pump(hooks, page.render)
     assert.deepEqual(ops, [{ op: 'set', path: ['checkEnginesOnStart'], value: false }])
 
     // 反方向一样：再打开一次，落盘的仍是布尔。
-    toggle.props.onChange(true)
+    const closed = findElement(mod.FlagField({ ...host.props, value: false }), (node) => node.props?.role === 'switch')
+    closed.props.onClick()
     await pump(hooks, page.render)
-    page.tree().props.onSave()
-    await pump(hooks, page.render)
-    assert.deepEqual(ops, [{ op: 'set', path: ['checkEnginesOnStart'], value: true }])
-  })
-})
-
-test('a deployment without Switch falls back to a native checkbox for the flag field', async () => {
-  const hooks = liveHooks()
-  const { mod } = loadBundle({ hooks: hooks.react, omit: 'Switch' })
-  let ops
-  await withFetch(async (url) => {
-    const target = String(url)
-    if (target.includes('/describe')) return { ok: true, status: 200, json: async () => describeConfig() }
-    return { ok: true, status: 200, json: async () => ({ ok: true, engines: { everything: { ok: true }, anytxt: { ok: true } } }) }
-  }, async () => {
-    const page = mountPage(mod, hooks, { state: { value: {}, user: {}, writable: true }, mutate: async (next) => { ops = next; return true } })
-    page.render()
-    await page.settle(() => sectionTitles(page.tree()).length > 0)
-
-    const host = findElement(page.tree(), (node) => node.type === mod.FlagField)
-    assert.ok(host !== undefined, 'the flag must not disappear when the switch primitive is missing')
-    const expanded = mod.FlagField(host.props)
-    const box = findElement(expanded, (node) => node.type === 'input' && node.props?.type === 'checkbox')
-    assert.ok(box !== undefined, 'the fallback is a native checkbox, not nothing')
-    assert.equal(box.props.id, 'plugin-config-local-search-checkEnginesOnStart')
-    assert.equal(box.props.checked, false)
-    // 没有 `<label for>` 时可访问名只能挂在 aria-label 上，否则这个开关对读屏是无名控件。
-    assert.equal(box.props['aria-label'], 'field.checkEnginesOnStart.label')
-    // 原生控件的事件形状：`event.target.checked`，页面据此写成布尔。
-    box.props.onChange({ target: { checked: true } })
-    await pump(hooks, page.render)
-
-    page.tree().props.onSave()
+    saveButton(page.tree()).props.onClick()
     await pump(hooks, page.render)
     assert.deepEqual(ops, [{ op: 'set', path: ['checkEnginesOnStart'], value: true }])
-    assert.equal(typeof ops[0].value, 'boolean')
   })
 })
 
