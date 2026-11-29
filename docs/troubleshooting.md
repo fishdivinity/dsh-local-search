@@ -8,7 +8,7 @@ The two surfaces that hand codes out are different on purpose. The model only ev
 
 | Code | Produced by | What you see | Fix |
 |---|---|---|---|
-| `INVALID_ARGUMENT` | tool entry, `es.exe` and Anytxt backends | The call is refused before any search starts: empty `query`, a `limit` that is not a positive integer, or an empty `ref`. | Call again with a non-empty query and `limit` ≥ 1; pass a content result's `ref` back unchanged. |
+| `INVALID_ARGUMENT` | tool entry, `es.exe` and Anytxt backends | The call is refused before any search starts: empty `query`, a `limit` that is not a positive integer, an `offset` that is not a non-negative integer, or an empty `ref`. | Call again with a non-empty query, `limit` ≥ 1, `offset` ≥ 0 (omit it for the first page), and pass a content result's `ref` back unchanged. |
 | `INVALID_SCOPE` | scope resolution | `scope` is not one of `workspace`, `work`, `personal`, `all`. | Use one of those four names, or omit `scope` to search the workspace. |
 | `SCOPE_NOT_CONFIGURED` | scope resolution | The chosen scope has no directory behind it: `workRoot` or `personalRoot` is unset. For `all`, configured roots that are all missing fall back to the workspace instead. | Set that scope's directory on the plugin card, or pass an explicit `path` on the call. |
 | `ROOT_NOT_ABSOLUTE` | scope resolution, `es.exe` search | A scope path or an explicit `path` is relative or empty. | Write an absolute directory (`D:\Alpha`, `/home/me/alpha`, or `~/alpha`, which expands against the user's home). |
@@ -36,6 +36,22 @@ The two surfaces that hand codes out are different on purpose. The model only ev
 | `ANYTXT_ABORTED` | Anytxt backend | The call was cancelled. The index is not broken. | Retry. |
 | `ENGINE_UNSUPPORTED` | engine registry | `engine` names a backend this install does not have. | Use `auto`, or a name the plugin card lists. |
 | `ENGINE_READ_UNSUPPORTED` | tool entry | The backend behind `ref` has no fragments or full-text operation — it only returns search hits. | Search with another backend, or open the file with a file tool. |
+
+## Result trust
+
+A file-name result reads either `N of M path(s)` or `N path(s)`, and the two mean different things:
+
+- `N of M path(s)` — Everything counted `M` matches for the same query and `-path` as the page. The count is a separate `-get-result-count` call, made only when the raw page is full (about 10–30 ms). `M` is counted **before** this plugin drops `$RECYCLE.BIN` / `System Volume Information`, so it can be larger than the pages you can walk.
+- `nextOffset` — the result names the next page's `offset` (0-based, over the raw result rows, which is what `-viewport-offset` counts). It is quoted in the footer; pass it back unchanged. It is never derived from the filtered item count, so excluded rows cannot make the next page repeat one you already saw.
+- `N path(s)` / `(capped)` — no count arrived: the query could not fill a page, `-get-result-count` failed or timed out, or Everything stopped answering. The page itself is valid; narrow the query instead of treating the missing number as an error. An `offset` past the end answers an empty page with `truncated: false`. An older `es.exe` may ignore `-viewport-offset` or read `-n` differently; either way a paged search fails rather than mis-paging (`EVERYTHING_BAD_OUTPUT` when the page comes back longer than asked, `EVERYTHING_DOWN` when the build rejects the switch). Upgrade `es.exe`, or stay on the first page. `offset` is capped at 10,000 — narrow the query instead of paging that deep.
+
+Content results carry a sampled verdict:
+
+- `verified X/Y` — `Y` is how many of the first three hits were re-read through `GetFragmentAll`, not the fixed sample size; a failed or timed-out lookup lowers `Y` and is not counted as a miss. `X` is how many of those lookups still returned a fragment.
+- `none verified` — the lookups answered but returned no fragment: the index no longer backs those hits.
+- `not verified` — no lookup answered (RPC down, wrong version, cancelled); this says nothing about the documents. Each lookup has its own short time budget, so a hung `GetFragmentAll` cannot turn a content search into a timeout.
+
+Neither verdict proves a document is unchanged: a stale index can still return fragments, and verification never filters, reorders, or repairs anything.
 
 ## Routes
 

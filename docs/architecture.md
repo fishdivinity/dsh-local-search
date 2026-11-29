@@ -20,6 +20,13 @@ Agent
 
 `auto` (or an omitted `engine`) resolves the backend configured for that capability — `files.backend` / `content.backend` — so the default is a setting rather than the registry order; an explicit value still resolves by registry name. Tool names and `engine` values stay stable when a backend is added; the registry and the backend module change. Content items carry `engine` plus a self-describing `ref` (`<engine>:<id>`) so `local_search_read`/`local_search_fragments` cannot silently resolve a ref against the wrong backend.
 
+## Result surface
+
+`lib/result.js` is the single place that shapes what the model sees, and the optional fields say how much of the answer is known:
+
+- Files: `{ items, truncated, total?, nextOffset? }`. `total` comes from a second `-get-result-count` call made only when the raw page is full; a failed or timed-out count leaves the key absent instead of failing the search. It is counted **before** the exclusion filter, so `M` in `N of M` can exceed the rows this plugin will ever return. `nextOffset` is `offset +` the raw page size, not the filtered item count: `-viewport-offset` counts raw rows, so deriving the next page from `items.length` would repeat a row whenever an excluded path sat in the page. `truncated` is `total > nextOffset` when the total is known, and "the raw page was full" otherwise; the exclusion filter must not turn a full page into a quiet "no files found". `local_search_files` accepts `offset` (0-based) and renders `N of M path(s)` with `nextOffset` in the footer.
+- Content: `{ items, total, truncated, verified?, checked? }`. The tool samples the first three hits after the roots are merged and re-reads each through the content engine's `fragments`; `checked` counts the lookups that answered and `verified` those that still returned a fragment. The pair is omitted when nothing answered, so an absent pair reads as "not verified" rather than "the documents are unchanged". The counts are checked again on the production path (`withVerification`), not only in the constructor: `checked` is positive and never exceeds the returned item count. Sampling never filters, reorders, or writes anything, and each lookup has its own short budget so a hung RPC cannot turn a successful search into a timeout.
+
 ## Two outputs, one probe
 
 Every backend answers one question about itself through `probe(args)`: `{ state: 'ready', version?, path? }`, `{ state: 'ready', url }`, or `{ state, detail, code, message }` where `state` is one of `missing-tool`, `missing-index`, `down`. `missing-index` exists for backends whose tool is present but whose index is not (a future `updatedb`/Recoll adapter); neither Windows backend can tell that apart today, so neither reports it.
@@ -98,7 +105,7 @@ path, so a stored profile carries an absolute path. A hand-written `~/x` in the
 profile keeps working because it is expanded where it is used. `test/client.test.js` compares the page's rewriting with the Host's
 implementation across both path styles.
 
-The page's third plain section is a single `Switch`-backed flag,
+The page's third plain section is a single hand-drawn switch,
 `checkEnginesOnStart`. It controls the **startup health check**, not the first-run
 configuration: with it on, `lib/index.js` probes once after `apply` (whether or not
 `autoConfigured` is already set) and publishes the result as `describe.health`
@@ -118,7 +125,7 @@ only translated surface is this card. `locale/<lang>.json` (title and descriptio
 for the plugin list) is a separate, optional layer.
 
 Two more page surfaces belong to 0.4. A **Copy diagnostics** button under the
-description opens a `Modal` with the `GET /api/diagnose` text in a selectable
+description opens the page's dialog with the `GET /api/diagnose` text in a selectable
 `<textarea>` and a copy control; a refused clipboard falls back to manual select,
 never to a single "copy failed" line. And when the startup check found a failure,
 a card in `shell.overlay` (bottom-right, theme tokens only, `role="status"`) lists
@@ -134,11 +141,9 @@ at 1100px: two columns at full width are 2×542, the same as before, and a ~700p
 container still gets two columns of ~342. The column count comes from a
 `matchMedia('(min-width: 656px)')` query, not from `auto-fit`: a single minimum
 column width cannot satisfy both "two columns at 700px" (needs ≤342px) and "no
-third column at 1100px" (needs >366px). Each field also sits in a plain wrapper,
-because the field primitive draws its row separator with `.field + .field` — two
-fields that were direct grid siblings would paint a half-width rule inside the
-cell — and that wrapper caps a cell at 560px, so the one-column fallback is not
-stretched across the page either.
+third column at 1100px" (needs >366px). Each field also sits in a plain wrapper: it
+carries the blur check (`focusout` bubbles up from the input) and caps a cell at
+560px, so the one-column fallback is not stretched across the page either.
 
 Two token names bite here. State colours live under
 `--dsw-alias-state-{error,warn,success}-primary`; a name that does not exist falls
@@ -186,39 +191,35 @@ These constraints hold the page together:
   the list because those are paths the user typed. It sits just under the
   description and asks in a dialog before writing.
 - **Confirmations and results are dialogs.** Reset, a save the pre-save check
-  refused, the Test connection result and the diagnostics text all use the
-  primitives' `Modal`: it portals itself to `document.body`, so the page still ships
-  no CSS, and the shell's own layer supplies Escape, the Tab trap, and returning
-  focus on close. `Modal` is optional — a deployment whose primitives predate it
-  keeps the in-page line and the two-press Reset, because there is no stylesheet
-  here to draw a substitute layer.
-- **No CSS of its own.** The form is built from
-  `@deepseek-ai/dsh-client-ui-primitives` (`SettingsForm`,
-  `SettingsValueField`, `SegmentedControl`, `Button`, `Switch`) and theme tokens, so
-  a UI skin restyles it for free. The one control the page draws itself is the choice
-  group: the primitives' `SegmentedControl` divides its width evenly and keeps labels
-  on one line, so four translated labels — Russian's 28-character
-  `Текущее рабочее пространство` against a ~200px segment — paint over their
-  neighbours. `ChoiceGroup` keeps the track and pill colours, gives every segment its
-  content width and wraps instead; it is a `radiogroup`, because these options have
-  no panels behind them. `Toast` and `Modal` are optional; the engine card
-  draws its own `div` because `Toast` is top-centre, auto-dismissing and
-  `pointer-events: none`, which cannot hold a close button or wait for a repair. The
-  card's colours are still only `--dsw-*` tokens, and a deployment without
-  primitives gets a native `button` inside it rather than no card at all.
-- **The client manifest names services, not the primitives module.**
+  refused, the Test connection result and the diagnostics text all use the page's
+  own `Dialog`: a fixed overlay with `role="dialog"`, `aria-modal`, the title as its
+  accessible name, the supporting sentence as its accessible description
+  (`aria-describedby`), Escape and mask-click to close, focus moved to the first
+  control on open, Tab cycling inside it, and focus returned to the trigger on close.
+  Its body is a polite live region, so a result that replaces "testing…" is announced
+  instead of waiting to be tabbed to. It does not portal and needs no `react-dom`; the
+  page still ships no CSS, and every colour comes from the same `--dsw-*` tokens the
+  old `Modal` used. There is no fallback layer to fall back from any more: the
+  dialog is always available.
+- **No CSS of its own.** The form is built from the page's own controls — labelled
+  text fields, a switch, a wrapping choice group, buttons, the form frame and the
+  dialog — all styled inline from theme tokens, so a UI skin still restyles them for
+  free. The choice group is a `radiogroup` (these options have no panels behind
+  them) that gives every segment its content width and wraps instead of truncating:
+  four translated labels, Russian's 28-character `Текущее рабочее пространство`
+  against a ~200px segment, used to paint over their neighbours. The engine card
+  draws its own `div` because the shell's `Toast` is top-centre, auto-dismissing and
+  `pointer-events: none`, which cannot hold a close button or wait for a repair; its
+  close control is the same hand-drawn button.
+- **The client manifest names services, not a UI package.**
   `dsh.client.inject` lists `@deepseek-ai/dsh-client-locale`, `-ui-slots` and
-  `-ui-plugin-manager`; `@deepseek-ai/dsh-client-ui-primitives` is absent because the
-  shell's module table already seeds it — the way `dsh-github` requires it without
-  declaring it. A name here only orders activation (one without a graph row is
-  skipped), so the module arrives through `require`, and a table without that seed
-  throws instead. The bundle therefore wraps the `require`: the card falls back to one
-  line naming the missing UI module, while the tools and a hand-written profile row
-  keep working. Requiring a Harness Client package at all is a known debt — the
-  authoring guide asks plugins to copy the controls instead — and it goes away only
-  when the page stops borrowing components. The half itself declares
-  `exports.inject = ['slots', 'locale']`, which keeps `apply` unrun until both
-  services exist; no in-code guard repeats that.
+  `-ui-plugin-manager`. The page no longer borrows any component:
+  `@deepseek-ai/dsh-client-ui-primitives` is neither required nor declared as a peer,
+  so a deployment whose module table lacks it still renders the whole card. A name
+  in `dsh.client.inject` only orders activation (one without a graph row is
+  skipped), which is why the services are declared and the UI package is not. The
+  half itself declares `exports.inject = ['slots', 'locale']`, which keeps `apply`
+  unrun until both services exist; no in-code guard repeats that.
 - **Four read-only routes share one guard.** A page cannot POST to the local
   Anytxt JSON-RPC (cross-origin on both sides), and it cannot know which backends
   the Host registered, so the Host serves `GET /dsh-local-search/api/status`,

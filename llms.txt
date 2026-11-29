@@ -32,6 +32,8 @@ Finding one file by name is a legitimate request on its own: `local_search_files
 - `scope`: defaults to `scopes.defaultScope` (`all` out of the box); `workspace`, `work`, `personal`, `all`. `path` overrides `scope`; narrow only when the user limits the search.
 - `engine`: `auto` by default and follows the configured backend; passing a name asserts the engine rather than selecting one.
 - Result caps: `limits.maxResults` (default 20, hard 100) and `limits.readMaxChars` (default 8000, hard 20,000).
+- `local_search_files`: pass `offset` (0-based) for a later page. The first line then reads `N of M path(s)` when Everything could count, and `nextOffset` is the value to pass next; `M` counts matches before this plugin drops `$RECYCLE.BIN` and `System Volume Information`, so it can exceed what paging reaches.
+- `local_search_content`: the first line ends with a sampled verdict — `verified X/Y` (X of the Y lookups that answered still returned a fragment), `none verified`, or `not verified`. An empty answer reads `No content matches (not every file is indexed)`: the index has no match, which does not prove the document lacks the text.
 - Failed calls are typed with stable codes, for example `EVERYTHING_ES_NOT_FOUND`, `EVERYTHING_DOWN`, `ANYTXT_DOWN`, `ROOT_NOT_FOUND`, `SCOPE_NOT_CONFIGURED`, `INVALID_ARGUMENT`. Quote the code.
 
 ## Rules that avoid wrong answers

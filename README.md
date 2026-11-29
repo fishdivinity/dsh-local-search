@@ -64,8 +64,8 @@ This plugin gives it both: `es.exe` for file and folder **names** wherever Every
 ## Requirements
 
 - Windows.
-- DeepSeek Harness `>=0.2.1-0 <0.3.0-0` — 0.2.1 and 0.2.2 (pre-releases included) run it; 0.3 pre-releases are refused.
-- Node.js `>=24.9.0` — the same floor DSH 0.2.2 sets. The plugin runs inside DSH's Node, so this only matters for a CLI host.
+- DeepSeek Harness `0.2.1`–`0.2.3` (pre-releases included). A newer 0.2.x pre-release needs a plugin update that adds it to the range; 0.3 and later are refused. The exact range is `engines.dsh` in `package.json`.
+- Node.js `>=24.9.0` — the floor this plugin itself needs. It runs inside DSH's Node, so this only matters for a CLI host. DSH 0.2.3 raises its own floor to `^24.22.3 || >=26.13.1`; the plugin keeps the lower floor so it still installs on DSH 0.2.1/0.2.2 hosts.
 - [Everything](https://www.voidtools.com/) running, plus `es.exe` (a separate download from voidtools; the plugin auto-detects PATH/common install folders, or set `files.everything.esPath`).
 - [Anytxt Searcher](https://anytxt.net/) for content search: the **GUI** (`ATGUI.exe`) must be running because the JSON-RPC service lives inside it. The indexing service alone is not enough.
 
@@ -179,6 +179,8 @@ If a search reports `*_DOWN`, fall back to `grep`/`glob` and say that you fell b
 - Everything 1.4 indexes metadata, not file contents; use Anytxt for contents.
 - Anytxt's JSON-RPC API is local and unofficial; GUI versions can change behavior. The plugin reports unreachable/wrong-shape responses instead of guessing.
 - Anytxt's index may be stale. Verify important hits with `read`/the original file.
+- The content index does not cover every file — a large or newly added document can be missing. An empty `local_search_content` result means the index has no match for that query, not that the document lacks the text; confirm the file exists with `local_search_files` before concluding.
+- Indexed text is flattened: table columns, merged cells and heading levels do not survive. For cell-by-cell tables or outline-level detail, read the file with a document tool (for example python-docx).
 - No auto-start: starting `ATGUI.exe` writes the index and is left to the user.
 - Anytxt's terms limit personal/non-commercial use; commercial use needs its own license.
 
@@ -206,9 +208,11 @@ A session that can only see one folder and is asked about anything else should s
 
 - `scope` defaults to `scopes.defaultScope` (`all` out of the box); `workspace`, `work` and `personal` are explicit narrowings, and `path` overrides `scope`.
 - Pass a content hit's `ref` back unchanged (`anytxt:123`); `engine` is an assertion to check against, not a selector.
+- `local_search_files` takes an optional `offset` (0-based) to read a later page. When Everything could count the whole match set the first line reads `N of M path(s)` and the result's `nextOffset` (also quoted in the footer) is what to pass as the next `offset`; without a count it falls back to `N path(s)` but still names `nextOffset` when another page exists. `M` is Everything's full match count — a few indexed locations are never returned (`$RECYCLE.BIN`, `System Volume Information`), so `M` can exceed what paging can reach.
+- `local_search_content` samples the first three hits by re-reading their fragments. `verified 2/3` means two of the three lookups still returned a fragment for the query, `none verified` means the lookups answered but the index no longer backs those hits, and `not verified` means the lookups failed — which proves nothing about the file.
 - `EVERYTHING_DOWN` / `ANYTXT_DOWN` mean the engine is not running — fall back to `grep`/`glob` and say you fell back. A down engine is not "no such file".
 - `local_search_status` says whether an engine works, not how to fix it. The fix belongs to the user, in the plugin card; installing or starting an engine is not your call.
-- Results are capped (`limits.maxResults` is the default per call, hard 100; `local_search_read` 20,000 characters). Narrow the query instead of paging.
+- Results are capped (`limits.maxResults` is the default per call, hard 100; `local_search_read` 20,000 characters). Page through file-name results with `offset`; narrow the query instead of raising `limit` blindly.
 - Every failure carries a stable code from [`docs/troubleshooting.md`](docs/troubleshooting.md); quote the code, not the prose.
 - Windows only, and the engines are installed separately: file-name results cover what Everything indexed, content results cover what Anytxt indexed.
 

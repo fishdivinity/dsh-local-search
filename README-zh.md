@@ -64,8 +64,8 @@
 ## 前提
 
 - Windows。
-- DeepSeek Harness `>=0.2.1-0 <0.3.0-0`：0.2.1 与 0.2.2（含预发布）都能用，0.3 的预发布拒装。
-- Node.js `>=24.9.0`：与 DSH 0.2.2 的要求一致。插件跑在 DSH 自己的 Node 里，这条只对 CLI 宿主有意义。
+- DeepSeek Harness `0.2.1`–`0.2.3`（含预发布）。更新一点的 0.2.x 预发布需要插件更新把那条线加进区间；0.3 及以后拒装。精确区间见 `package.json` 的 `engines.dsh`。
+- Node.js `>=24.9.0`：插件自己需要的下限。它跑在 DSH 自己的 Node 里，这条只对 CLI 宿主有意义。DSH 0.2.3 把自己的下限提到 `^24.22.3 || >=26.13.1`；插件保持更低的下限，才能继续装在 DSH 0.2.1 / 0.2.2 的宿主上。
 - Everything 正在运行，并安装 `es.exe`（voidtools 单独下载；插件会从 PATH/常见目录探测，也可配置 `files.everything.esPath`）。
 - 内容检索需要 Anytxt Searcher 的 **GUI**（`ATGUI.exe`）在运行；JSON-RPC 服务在 GUI 进程里，只有 `ATService` 不够。
 
@@ -178,6 +178,8 @@ dsh plugin --profile web add @fishdivinity/dsh-local-search       # dsh web
 - Everything 1.4 只索引元数据，不索引文件内容；内容检索靠 Anytxt。
 - Anytxt 的 JSON-RPC 是本地非官方接口，GUI 版本可能变；插件对不可达/结构不符会明确报错。
 - Anytxt 索引可能滞后；重要命中要用 `read`/原文件复核。
+- 索引不是每份文件都收了——体积大的、刚加进来的文档都可能没进。`local_search_content` 返回 0 命中，只说明索引里查不到这段文字，不代表文件里没有；先用 `local_search_files` 确认文件在，再下结论。
+- 索引里存的是拉平后的文字：表格的列、合并单元格、标题层级都会丢。要逐格取表格或按大纲看长文档，请用文档工具（例如 python-docx）直接读文件。
 - 不自动启动 `ATGUI.exe`（启动会写索引），由用户手动控制。
 - Anytxt 条款限个人/非商业使用；商用需单独授权。
 
@@ -205,9 +207,11 @@ dsh plugin --profile web add @fishdivinity/dsh-local-search       # dsh web
 
 - `scope` 默认由 `scopes.defaultScope` 决定（开箱是 `all`，整台电脑）；`workspace`、`work`、`personal` 是显式收窄，`path` 覆盖 `scope`。
 - 内容命中里的 `ref`（`anytxt:123`）原样传回去；`engine` 用来核对，不是选择器。
+- `local_search_files` 多一个可选 `offset`（从 0 起）用来翻页。Everything 数得出全部命中时，首行是 `N of M path(s)`，结果里的 `nextOffset`（页脚同样给出）就是下一次要传的 `offset`；数不出来就退回 `N path(s)`，但还有下一页时仍会给 `nextOffset`。`M` 是 Everything 对 query 的全量命中——`$RECYCLE.BIN`、`System Volume Information` 这些位置永远不会返回，所以 `M` 可能大于实际翻得到的行数。
+- `local_search_content` 会回读前三条的片段：`verified 2/3` 表示三次回读里有两次仍能为这个查询取出片段，`none verified` 表示回读有应答、但索引里已经找不到那些命中，`not verified` 表示回读本身失败——它证明不了文件变没变。
 - `EVERYTHING_DOWN` / `ANYTXT_DOWN` 表示引擎没在跑——退回 `grep`/`glob` 并说明你退回了。引擎不可用不等于「没有这个文件」。
 - `local_search_status` 只说引擎能不能用，不说怎么修。修是用户在插件卡里的事；装引擎、开服务不是你的决定。
-- 结果有条数上限（`limits.maxResults` 是每次调用的默认条数，硬上限 100；`local_search_read` 两万字符）。收窄查询，别靠分页。
+- 结果有条数上限（`limits.maxResults` 是每次调用的默认条数，硬上限 100；`local_search_read` 两万字符）。文件名结果用 `offset` 翻页；收窄查询，别一味加 `limit`。
 - 每个失败都带 [`docs/troubleshooting.md`](docs/troubleshooting.md) 里的稳定错误码，报码比报文案有用。
 - 仅 Windows，两个引擎都要另装：文件名结果只覆盖 Everything 索引过的，正文结果只覆盖 Anytxt 索引过的。
 
