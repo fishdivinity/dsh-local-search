@@ -14,36 +14,74 @@ const DSH_PEERS = [
   '@deepseek-ai/dsh-working-directory',
 ]
 
+/** 滚动支持几条 DSH minor 线：当前线加前两条。 */
+const SUPPORTED_MINOR_LINES = 3
+
+/** 本插件跟上的 DSH minor 线；升到新线时改这里，并同步区间与两份 README。 */
+const CURRENT_DSH_LINE = '0.3'
+
+/**
+ * 区间里的一条并列子句，例如 `>=0.2.1-0 <0.3.0-0`。
+ *
+ * `-0` 的两头都是必须的：下界的预发布标记让同补丁号的预发布进入匹配，上界的 `-0`
+ * 让下一条 minor 的预发布（例如挡 0.4 时的 `0.4.0-alpha`）落在外面。
+ */
+const CLAUSE = /^>=(\d+)\.(\d+)\.(\d+)-0 <(\d+)\.(\d+)\.(\d+)-0$/
+
+/**
+ * 把 `||` 区间拆成子句，逐个校验形状，返回去重后的「下界 minor 线」。
+ *
+ * 一条线可能有多个子句（每个要用预发布的补丁号各一条），所以这里按 minor 去重，
+ * 数的是「支持几条线」，不是「写了几条子句」。
+ */
+function minorLines(range) {
+  const lines = range.split('||').map((part) => {
+    const clause = part.trim()
+    const match = CLAUSE.exec(clause)
+    assert.ok(match !== null, `malformed clause (needs two -0 bounds): ${clause}`)
+    const [major, minor, , upperMajor, upperMinor, upperPatch] = match.slice(1)
+    assert.equal(`${upperMajor}.${upperMinor}.${upperPatch}`, `${major}.${Number(minor) + 1}.0`,
+      `clause ${clause} must end at the next minor line`)
+    return `${major}.${minor}`
+  })
+  return [...new Set(lines)]
+}
+
 test('the DSH range is one value in the manifest, its peers and both READMEs', () => {
   const range = manifest.engines.dsh
   // 下界是承诺：0.2.1 的用户要能装。改它等于抬下限，得先有「旧 DSH 的最后可用版本」。
   assert.match(range, /^>=0\.2\.1-0 </)
-  // 每个并列区间都要挡 0.3 的预发布：`<0.3.0` 挡不住 `0.3.0-alpha`。
-  for (const clause of range.split('||').map((part) => part.trim())) {
-    assert.ok(clause.endsWith('-0'), `every clause needs a prerelease upper bound: ${clause}`)
-  }
-  // 0.2.3 的预发布在默认 semver 下不会被 0.2.1 的区间收下（预发布要求同版本的比较器），
-  // 所以这一条线必须显式列出；0.2.4 出现时照同样方式补一条。
+  const lines = minorLines(range)
+  // 预发布要求同版本的比较器：0.2.3 的预发布不会被 0.2.1 的子句收下，所以每个要用预发布的
+  // 补丁号都得自己一条。0.2.4 出现时照同样方式补一条。
   assert.ok(range.includes('>=0.2.3-0 <0.3.0-0'), 'the 0.2.3 line needs its own clause')
+  assert.ok(range.includes('>=0.3.0-0 <0.4.0-0'), 'the 0.3 line needs its own clause')
+  // 滚动窗口：只留最近几条 minor 线，最新的那条必须是插件已跟上的线。
+  const newest = [...lines].sort().at(-1)
+  assert.equal(newest, CURRENT_DSH_LINE, 'the newest clause must be the DSH line the plugin follows')
+  assert.ok(lines.includes(CURRENT_DSH_LINE), `the range must still accept DSH ${CURRENT_DSH_LINE}`)
+  assert.ok(lines.length <= SUPPORTED_MINOR_LINES,
+    `at most ${SUPPORTED_MINOR_LINES} DSH minor lines may stay supported: ${lines.join(', ')}`)
   for (const peer of DSH_PEERS) {
     assert.equal(manifest.peerDependencies[peer], range, `${peer} must carry the same range`)
   }
   for (const file of ['README.md', 'README-zh.md']) {
     const text = read(file)
-    assert.ok(text.includes('0.2.x'), `${file} must state the supported DSH line`)
-    assert.ok(text.includes('0.3'), `${file} must state which line is refused`)
+    // 支持窗口与上界都写给人看：上界由 badge 直接反射，避免文档与区间各说各话。
+    assert.ok(text.includes('0.2.x') && text.includes('0.3.x'), `${file} must state the supported DSH lines`)
+    assert.ok(text.includes('%3C0.4.0--0'), `${file} badge must show the range's upper bound`)
   }
 })
 
 test('the Node floor stays below the newest DSH floor so older hosts keep installing', () => {
-  // 插件跑在 DSH 的 Node 里。DSH 0.2.3 把自己的下限提到 ^24.22.3 || >=26.13.1；我们保留更低
-  // 的下限，否则 DSH 0.2.1/0.2.2 的宿主（Node 24.9 起）会被一起拒掉。这里同时钉住「新的两个
-  // 版本仍然满足我们的下限」，免得有人把下限改高。
+  // 插件跑在 DSH 的 Node 里。DSH 从 0.2.3 起把自己的下限提到 ^24.22.3 || >=26.13.1；我们保留
+  // 更低的下限，否则 DSH 0.2.1/0.2.2 的宿主（Node 24.9 起）会被一起拒掉。0.3 线要接受它，
+  // 所以这两条边界仍然必须同时出现在文档里。
   assert.equal(manifest.engines.node, '>=24.9.0')
   for (const file of ['README.md', 'README-zh.md']) {
     const text = read(file)
     assert.ok(text.includes('>=24.9.0'), `${file} must name the plugin's own Node floor`)
-    assert.ok(text.includes('24.22.3') && text.includes('26.13.1'), `${file} must name the DSH 0.2.3 floor`)
+    assert.ok(text.includes('24.22.3') && text.includes('26.13.1'), `${file} must name the DSH floor`)
   }
 })
 

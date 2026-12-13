@@ -13,8 +13,8 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, normalize, posix } from 'node:path'
 
-/** markdown 链接或图片里的 `<target>`，`title` 不参与匹配。 */
-const LINK = /(!?\[[^\]]*\]\()([^)\s]+)(\))/g
+/** markdown 链接或图片里的 `<target>`，`title` 不参与匹配；归档脚本也用它。 */
+export const LINK = /(!?\[[^\]]*\]\()([^)\s]+)(\))/g
 
 /**
  * 目标是否已经自带前缀、不需要再改写。

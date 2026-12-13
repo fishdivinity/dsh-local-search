@@ -9,7 +9,7 @@
 [![npm version](https://img.shields.io/npm/v/@fishdivinity/dsh-local-search)](https://www.npmjs.com/package/@fishdivinity/dsh-local-search)
 [![awesome · DSH plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com/p/fishdivinity/dsh-local-search/)
 [![platform](https://img.shields.io/badge/platform-Windows-blue)](#requirements)
-[![dsh](https://img.shields.io/badge/dsh-%3E%3D0.2.1--0%20%3C0.3.0--0-blue)](#requirements)
+[![dsh](https://img.shields.io/badge/dsh-%3E%3D0.2.1--0%20%3C0.4.0--0-blue)](#requirements)
 [![CI](https://img.shields.io/github/actions/workflow/status/fishdivinity/dsh-local-search/ci.yml?branch=main&label=CI)](https://github.com/fishdivinity/dsh-local-search/actions)
 
 [English](README.md) · [简体中文](README-zh.md) · [Install](#install) · [Configuration](#configuration) · [Tools](#tools) · [Security](#security-and-limits)
@@ -64,8 +64,8 @@ This plugin gives it both: `es.exe` for file and folder **names** wherever Every
 ## Requirements
 
 - Windows.
-- DeepSeek Harness `0.2.1`–`0.2.3` (pre-releases included). A newer 0.2.x pre-release needs a plugin update that adds it to the range; 0.3 and later are refused. The exact range is `engines.dsh` in `package.json`.
-- Node.js `>=24.9.0` — the floor this plugin itself needs. It runs inside DSH's Node, so this only matters for a CLI host. DSH 0.2.3 raises its own floor to `^24.22.3 || >=26.13.1`; the plugin keeps the lower floor so it still installs on DSH 0.2.1/0.2.2 hosts.
+- DeepSeek Harness `0.2.1`–`0.3.x` (pre-releases included). The window is the current minor line plus the two before it — `0.2.x` and `0.3.x` today; when DSH ships a new minor, the oldest line drops off in the same release. A newer pre-release needs a plugin update that adds its patch line to the range. The exact range is `engines.dsh` in `package.json`.
+- Node.js `>=24.9.0` — the floor this plugin itself needs. It runs inside DSH's Node, so this only matters for a CLI host. DSH 0.2.3 and later raise their own floor to `^24.22.3 || >=26.13.1`; the plugin keeps the lower floor so it still installs on DSH 0.2.1/0.2.2 hosts.
 - [Everything](https://www.voidtools.com/) running, plus `es.exe` (a separate download from voidtools; the plugin auto-detects PATH/common install folders, or set `files.everything.esPath`).
 - [Anytxt Searcher](https://anytxt.net/) for content search: the **GUI** (`ATGUI.exe`) must be running because the JSON-RPC service lives inside it. The indexing service alone is not enough.
 
@@ -174,6 +174,7 @@ If a search reports `*_DOWN`, fall back to `grep`/`glob` and say that you fell b
 
 ## Known limitations
 
+- The five tools read this machine only. DSH can target a remote execution host (SSH); with one selected, the host refuses these tools (`HOST_UNSUPPORTED`, `ENVIRONMENT_UNSUPPORTED` on DSH 0.2.x) — they never search the remote machine.
 - The engines are Windows-only today. The scope/path layer is already platform-aware (Windows drive roots, macOS `/Users` + `/Volumes`, Linux `/home`), so labels and roots do not assume drive letters; native backends for macOS/Linux are something we may add later. On those systems the tools still answer but report both engines as unavailable (`missing-tool` / `down`), and the card plus diagnostics name the platform.
 - The default scope is `all`: content search queries every default root (up to two RPCs per root). If the configured `allRoots` are all missing (a drive unplugged), the call falls back to the workspace and the result says so; a partially missing root is skipped and named in the result.
 - Everything 1.4 indexes metadata, not file contents; use Anytxt for contents.

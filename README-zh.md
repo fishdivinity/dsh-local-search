@@ -9,7 +9,7 @@
 [![npm version](https://img.shields.io/npm/v/@fishdivinity/dsh-local-search)](https://www.npmjs.com/package/@fishdivinity/dsh-local-search)
 [![awesome · DSH plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com/p/fishdivinity/dsh-local-search/)
 [![platform](https://img.shields.io/badge/platform-Windows-blue)](#前提)
-[![dsh](https://img.shields.io/badge/dsh-%3E%3D0.2.1--0%20%3C0.3.0--0-blue)](#前提)
+[![dsh](https://img.shields.io/badge/dsh-%3E%3D0.2.1--0%20%3C0.4.0--0-blue)](#前提)
 [![CI](https://img.shields.io/github/actions/workflow/status/fishdivinity/dsh-local-search/ci.yml?branch=main&label=CI)](https://github.com/fishdivinity/dsh-local-search/actions)
 
 [English](README.md) · [简体中文](README-zh.md) · [安装](#安装) · [配置](#配置) · [工具](#工具) · [安全](#安全与限制)
@@ -64,8 +64,8 @@
 ## 前提
 
 - Windows。
-- DeepSeek Harness `0.2.1`–`0.2.3`（含预发布）。更新一点的 0.2.x 预发布需要插件更新把那条线加进区间；0.3 及以后拒装。精确区间见 `package.json` 的 `engines.dsh`。
-- Node.js `>=24.9.0`：插件自己需要的下限。它跑在 DSH 自己的 Node 里，这条只对 CLI 宿主有意义。DSH 0.2.3 把自己的下限提到 `^24.22.3 || >=26.13.1`；插件保持更低的下限，才能继续装在 DSH 0.2.1 / 0.2.2 的宿主上。
+- DeepSeek Harness `0.2.1`–`0.3.x`（含预发布）。窗口是当前 minor 线加前两条——现在是 `0.2.x` 与 `0.3.x`；DSH 发新 minor 时，最老的那条在同一版里退场。更新一点的预发布需要插件更新把那个补丁号加进区间。精确区间见 `package.json` 的 `engines.dsh`。
+- Node.js `>=24.9.0`：插件自己需要的下限。它跑在 DSH 自己的 Node 里，这条只对 CLI 宿主有意义。DSH 0.2.3 及以后把自己的下限提到 `^24.22.3 || >=26.13.1`；插件保持更低的下限，才能继续装在 DSH 0.2.1 / 0.2.2 的宿主上。
 - Everything 正在运行，并安装 `es.exe`（voidtools 单独下载；插件会从 PATH/常见目录探测，也可配置 `files.everything.esPath`）。
 - 内容检索需要 Anytxt Searcher 的 **GUI**（`ATGUI.exe`）在运行；JSON-RPC 服务在 GUI 进程里，只有 `ATService` 不够。
 
@@ -173,6 +173,7 @@ dsh plugin --profile web add @fishdivinity/dsh-local-search       # dsh web
 
 ## 已知限制
 
+- 五个工具只读本机：DSH 可以选择远端执行主机（SSH），选中时宿主会拒绝这些工具（`HOST_UNSUPPORTED`；DSH 0.2.x 上是 `ENVIRONMENT_UNSUPPORTED`），它们不会去搜远端机器。
 - 引擎目前仅 Windows。范围/路径层已经按平台抽象（Windows 盘符、macOS `/Users` + `/Volumes`、Linux `/home`），所以文案与根不假设“盘符”；macOS / Linux 的原生后端是后面考虑的能力。在这些系统上工具照样回答，但会把两个后端都报成不可用（`missing-tool` / `down`），卡片与诊断文本里会写明平台。
 - 默认范围是 `all`：内容检索会查每个默认根（每个根最多两次 RPC）。配置的 `allRoots` 全部不存在时（比如外接盘拔了），这次调用退回 workspace，结果里会写明；只有部分不存在时，跳过的那几个根也会在结果里点名。
 - Everything 1.4 只索引元数据，不索引文件内容；内容检索靠 Anytxt。
