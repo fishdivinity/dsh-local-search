@@ -22,12 +22,17 @@ const FAKE_PROBE = async () => ({
   },
 })
 
-/** 最小的 Host postbox：只实现 `apply` 实际用到的面。 */
+/**
+ * 最小的 Host postbox：只实现 `apply` 实际用到的面。
+ *
+ * `root` 设成会抛的 getter：cordis 4 把字符串属性当服务名解析，读 `ctx.root` 在生产里就是这个
+ * 报错，让它在测试里同样炸，才能挡住「插件再去读根上下文」的回归。
+ */
 function fakeCtx() {
   const states = { routes: new Map(), injections: [], disposers: [] }
+  const loader = { await: async () => {} }
   const ctx = {
     logger: { info() {}, warn() {} },
-    root: { loader: { await: async () => {} } },
     tools: { register: () => () => {} },
     systemPrompt: { section: () => () => {} },
     effect: (fn) => {
@@ -36,8 +41,16 @@ function fakeCtx() {
       return () => {}
     },
     inject: (deps, callback) => states.injections.push({ deps, callback }),
-    get: (name) => (name === 'profileContext' ? { name: 'desktop' } : undefined),
+    get: (name) => {
+      if (name === 'loader') return loader
+      return name === 'profileContext' ? { name: 'desktop' } : undefined
+    },
   }
+  Object.defineProperty(ctx, 'root', {
+    get() {
+      throw new Error('cannot get property "root" without inject')
+    },
+  })
   return { ctx, states }
 }
 
