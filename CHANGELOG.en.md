@@ -2,6 +2,15 @@
 
 Chinese entries live in [CHANGELOG.md](CHANGELOG.md). Entries up to 0.2.1 are archived with the English they shipped with; 0.3.0 onward is written in both files.
 
+## 0.5.2 — 2026-12-14
+
+**Loads on DSH 0.3.0 again**: the cordis in 0.3 moved the root context onto a symbol key, so the plugin's `ctx.root` read threw `cannot get property "root" without inject`, `apply` aborted and the row failed to load (dsh-market reported it could not load during this start). The loader is now taken by service name; the startup health check and first-run configuration still wait for the host to finish loading.
+
+- `plugin`: the loader comes from `ctx.get('loader')` — `ctx.root` exists only as a symbol in cordis 4.2, and reading the string throws; the loader is a service on the root context, so it needs no root walk.
+- `test`: the fake Context's `root` throws the same error and the loader arrives through `get`, so any future root read fails the suite.
+- `dev`: the `@typedef` and its comment drop `ctx.root` and state the rule — string properties resolve as service names.
+- `package`: version bumped to 0.5.2 (patch: the loader lookup changed; no tool name, argument, output field or config key did).
+
 ## 0.5.1 — 2026-12-14
 
 **Installs on DSH 0.3**: the supported range reaches `0.3.x`, and the tool surface was checked against 0.3.0 item by item (React 19, the Native/PTC registry, the `host` field). `0.2.x` stays supported through a rolling window — the current minor line plus the two before it; when DSH ships a new minor, the oldest line drops off in the same release. No tool name, argument, output field or error code changed.
@@ -65,17 +74,4 @@ Chinese entries live in [CHANGELOG.md](CHANGELOG.md). Entries up to 0.2.1 are ar
 - `test`: new cases cover retrying only failures that can recover, a second client that must not show an out-of-date card, a closed card staying closed across reloads, an HTTP 500 not leaving the card on screen, and the card following the engine state.
 - `package`: version raised to 0.4.3 (patch: false alarms and copy only, no new capability).
 
-## 0.4.2 — 2026-11-05
-
-**Long labels stay in their own space**: the four search-scope options no longer paint over each other and share one line whenever the window allows. **Diagnostics ask the assistant first**: the dialog now hands the text to the AI and opens an issue only when that fails.
-
-- `page`: option fields (default scope, `es.exe` encoding) are a hand-drawn `radiogroup` — each segment takes its content width and wraps only when it must. The host `SegmentedControl` divides its width evenly and keeps labels on one line, so Russian's `Текущее рабочее пространство` (28 characters, about 240px) painted over its neighbour and the selected highlight inside a ~200px segment, and the control itself spilled out of its field cell.
-- `page`: a field that spans the row (the default scope) no longer inherits the 560px cell; at ordinary window sizes the four choices fit on one line instead of a full-width band with a lone option on the second row.
-- `page`: the selected state follows each option's own width rather than an equally divided sliding indicator, so uneven tracks cannot point at the wrong segment; arrow keys, Home and End skip disabled options.
-- `page`: the diagnostics hint now says to copy the text and ask the AI first, opening an issue only when that fails; `issue` links the tracker, and the "home directory is already ~" clause is gone (the redaction itself is unchanged).
-- `i18n`: the six language packs gain `diagnose.issue` and a retranslated `diagnose.hint`; the `{issue}` placeholder lets each language place the link.
-- `docs`: `docs/architecture.md` records why this control is hand-drawn; `docs/troubleshooting.md` and both READMEs now say to ask the assistant first and open an issue only if that fails.
-- `test`: pins the full-width cell, the radiogroup's wrapping and arrow keys, and the diagnostics link target.
-- `package`: version raised to 0.4.2 (patch: user-visible fixes only, no new capability).
-
-Versions up to 0.4.1 live in [docs/CHANGELOG-archive.en.md](docs/CHANGELOG-archive.en.md).
+Versions up to 0.4.2 live in [docs/CHANGELOG-archive.en.md](docs/CHANGELOG-archive.en.md).
