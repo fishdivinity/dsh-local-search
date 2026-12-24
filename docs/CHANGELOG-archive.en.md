@@ -1,6 +1,23 @@
-# Changelog archive (0.1.0 – 0.4.2)
+# Changelog archive (0.1.0 – 0.4.3)
 
 The root [CHANGELOG.en.md](../CHANGELOG.en.md) keeps only the latest five versions; older versions live here as they shipped.
+
+## 0.4.3 — 2026-11-06
+
+**False alarms go away by themselves**: when an engine starts after DSH, the bottom-right card removes itself once the engine answers; a timeout says timeout instead of "unreachable"; and a card the user closed does not come back after a reload.
+
+- `page`: the startup check waits for the host to finish loading the plugin and retries only timeouts and connection failures — a missing tool or a rejected address will not fix itself and is reported immediately.
+- `page`: the system prompt now points at local search for text-only extraction; a `python-docx` script is reserved for tables, styles, edits, a just-edited file, or an index miss.
+- `page`: the page waits up to 60 seconds of real time (it no longer gives up after a fixed number of polls); a failed or error-status `describe` request is retried, with a 10-second cap per request.
+- `page`: before the card appears the page checks `/api/status`, and every 20 seconds while it is shown — both engines healthy removes the card, a single recovery updates the rows inside it, and a failed check is retried instead of leaving the card on screen.
+- `page`: a closed card is remembered per tab (one `sessionStorage` key, value `1`), so reloads and hot reloads do not bring it back; other tabs and the phone decide for themselves.
+- `route`: `/api/status` writes its result back into `describe.health` when no draft address is involved, so `health` is no longer the result from startup.
+- `page`: the timeout copy is shorter and no longer points at `timeoutMs` (which the probe budget ignores); `EVERYTHING_TIMEOUT` is no longer classified as "not running" in diagnostics.
+- `page`: declares its own settings page (`settings.configure({ auto: false })`) so the host cannot generate a second form from the schema.
+- `docs`: README and `docs/architecture.md` now describe the card as removing itself when the engines recover and as remembered per tab when closed; entries up to 0.2.1 move to `docs/CHANGELOG-archive.en.md`.
+- `package`: the `engines.dsh` upper bound becomes `<0.3.0-0`, so 0.3 pre-releases are refused.
+- `test`: new cases cover retrying only failures that can recover, a second client that must not show an out-of-date card, a closed card staying closed across reloads, an HTTP 500 not leaving the card on screen, and the card following the engine state.
+- `package`: version raised to 0.4.3 (patch: false alarms and copy only, no new capability).
 
 ## 0.4.2 — 2026-11-05
 

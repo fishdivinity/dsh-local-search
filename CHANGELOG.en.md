@@ -2,6 +2,18 @@
 
 Chinese entries live in [CHANGELOG.md](CHANGELOG.md). Entries up to 0.2.1 are archived with the English they shipped with; 0.3.0 onward is written in both files.
 
+## 0.5.3 — 2026-12-24
+
+**Installs on DSH 0.4**: the supported range now covers the whole 0.4 line, and 0.4.0-alpha.1 was tested with the plugin and its settings page. DSH 0.2.x and 0.3.x remain supported; tools, arguments, output, error codes and config keys are unchanged.
+
+- `package`: `engines.dsh` and the five DSH peers gain `>=0.4.0-0 <0.5.0-0`, so 0.4 pre-releases from 0.4.0-alpha.1, rc builds and the final release fall inside the same declaration; 0.4.0-alpha.1 is the build tested for this release.
+- `package`: the `@deepseek-ai/cordis` and `@deepseek-ai/schemastery` peers add `~4.2.2-alpha.3` and `~3.20.2-alpha.3` for the libraries the preview host ships; the older stable ranges stay, and a clean install no longer fails on the peer conflict.
+- `package`: the five DSH development dependencies and the lockfile move to `0.4.0-alpha.1`, so type checking runs against that version's types.
+- `docs`: both READMEs show the `<0.5.0-0` badge and the `0.2.1`–`0.4.x` window, and state that pre-releases are accepted by minor line rather than only alpha.1.
+- `docs`: the root changelogs keep the latest five versions; the 0.4.3 entry moves into both archives, while its standalone release note stays in place.
+- `test`: the range check follows the 0.4 line and guards the three-minor-line window; a new guard covers the prerelease peer range, and the tool-registry guard names the old selector package removed in 0.4.
+- `package`: version bumped to 0.5.3 (patch: compatibility declarations, preview dependencies, docs and tests only; no tool or config shape changed).
+
 ## 0.5.2 — 2026-12-14
 
 **Loads on DSH 0.3.0 again**: the cordis in 0.3 moved the root context onto a symbol key, so the plugin's `ctx.root` read threw `cannot get property "root" without inject`, `apply` aborted and the row failed to load (dsh-market reported it could not load during this start). The loader is now taken by service name; the startup health check and first-run configuration still wait for the host to finish loading.
@@ -57,21 +69,4 @@ Chinese entries live in [CHANGELOG.md](CHANGELOG.md). Entries up to 0.2.1 are ar
 - `test`: new tests for the result shape, route wiring, error codes against the docs, config schema and time conversion; 286 → 305 tests.
 - `docs`: added "how to recover plugin config after safe mode"; the extension guide now says backends return raw data; the READMEs add the Node requirement and the development-dependency policy, and the Chinese startup-check paragraph now matches the English one.
 
-## 0.4.3 — 2026-11-06
-
-**False alarms go away by themselves**: when an engine starts after DSH, the bottom-right card removes itself once the engine answers; a timeout says timeout instead of "unreachable"; and a card the user closed does not come back after a reload.
-
-- `page`: the startup check waits for the host to finish loading the plugin and retries only timeouts and connection failures — a missing tool or a rejected address will not fix itself and is reported immediately.
-- `page`: the system prompt now points at local search for text-only extraction; a `python-docx` script is reserved for tables, styles, edits, a just-edited file, or an index miss.
-- `page`: the page waits up to 60 seconds of real time (it no longer gives up after a fixed number of polls); a failed or error-status `describe` request is retried, with a 10-second cap per request.
-- `page`: before the card appears the page checks `/api/status`, and every 20 seconds while it is shown — both engines healthy removes the card, a single recovery updates the rows inside it, and a failed check is retried instead of leaving the card on screen.
-- `page`: a closed card is remembered per tab (one `sessionStorage` key, value `1`), so reloads and hot reloads do not bring it back; other tabs and the phone decide for themselves.
-- `route`: `/api/status` writes its result back into `describe.health` when no draft address is involved, so `health` is no longer the result from startup.
-- `page`: the timeout copy is shorter and no longer points at `timeoutMs` (which the probe budget ignores); `EVERYTHING_TIMEOUT` is no longer classified as "not running" in diagnostics.
-- `page`: declares its own settings page (`settings.configure({ auto: false })`) so the host cannot generate a second form from the schema.
-- `docs`: README and `docs/architecture.md` now describe the card as removing itself when the engines recover and as remembered per tab when closed; entries up to 0.2.1 move to `docs/CHANGELOG-archive.en.md`.
-- `package`: the `engines.dsh` upper bound becomes `<0.3.0-0`, so 0.3 pre-releases are refused.
-- `test`: new cases cover retrying only failures that can recover, a second client that must not show an out-of-date card, a closed card staying closed across reloads, an HTTP 500 not leaving the card on screen, and the card following the engine state.
-- `package`: version raised to 0.4.3 (patch: false alarms and copy only, no new capability).
-
-Versions up to 0.4.2 live in [docs/CHANGELOG-archive.en.md](docs/CHANGELOG-archive.en.md).
+Versions up to 0.4.3 live in [docs/CHANGELOG-archive.en.md](docs/CHANGELOG-archive.en.md).
