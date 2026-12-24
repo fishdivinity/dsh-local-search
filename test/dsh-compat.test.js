@@ -1,5 +1,5 @@
 /**
- * DSH 0.3 的工具定义面与本机执行边界。
+ * DSH 0.3 / 0.4 的工具定义面与本机执行边界。
  *
  * 0.2.3 把工具执行器改成 Native/PTC 根注册表：`register(tool)` 与 `defineTool` 保留，
  * `setExecutor` / `ToolExecutor` / `resolve()` / `definitions()` 等移除。0.2.3-alpha.4 又把
@@ -43,8 +43,11 @@ test('the tools stay host-local so DSH refuses a call targeting another host', (
   }
 })
 
-test('lib does not reach for the registry APIs DSH 0.2.3 removed', () => {
-  const removed = ['setExecutor', 'ToolExecutor', 'ToolActivationContext', 'ResolvedToolSet', 'createRunCodeTool']
+test('lib does not depend on registry packages or APIs DSH removed', () => {
+  const removed = [
+    'setExecutor', 'ToolExecutor', 'ToolActivationContext', 'ResolvedToolSet', 'createRunCodeTool',
+    '@deepseek-ai/dsh-agent-tool-presentation',
+  ]
   for (const { name, text } of libSources()) {
     for (const token of removed) {
       assert.equal(text.includes(token), false, `${name} must not use ${token}`)

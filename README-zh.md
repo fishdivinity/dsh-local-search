@@ -9,7 +9,7 @@
 [![npm version](https://img.shields.io/npm/v/@fishdivinity/dsh-local-search)](https://www.npmjs.com/package/@fishdivinity/dsh-local-search)
 [![awesome · DSH plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com/p/fishdivinity/dsh-local-search/)
 [![platform](https://img.shields.io/badge/platform-Windows-blue)](#前提)
-[![dsh](https://img.shields.io/badge/dsh-%3E%3D0.2.1--0%20%3C0.4.0--0-blue)](#前提)
+[![dsh](https://img.shields.io/badge/dsh-%3E%3D0.2.1--0%20%3C0.5.0--0-blue)](#前提)
 [![CI](https://img.shields.io/github/actions/workflow/status/fishdivinity/dsh-local-search/ci.yml?branch=main&label=CI)](https://github.com/fishdivinity/dsh-local-search/actions)
 
 [English](README.md) · [简体中文](README-zh.md) · [安装](#安装) · [配置](#配置) · [工具](#工具) · [安全](#安全与限制)
@@ -64,7 +64,7 @@
 ## 前提
 
 - Windows。
-- DeepSeek Harness `0.2.1`–`0.3.x`（含预发布）。窗口是当前 minor 线加前两条——现在是 `0.2.x` 与 `0.3.x`；DSH 发新 minor 时，最老的那条在同一版里退场。更新一点的预发布需要插件更新把那个补丁号加进区间。精确区间见 `package.json` 的 `engines.dsh`。
+- DeepSeek Harness `0.2.1`–`0.4.x`（含预发布）。窗口是当前 minor 线加前两条——现在是 `0.2.x`、`0.3.x` 与 `0.4.x`；DSH 发新 minor 时，最老的那条在同一版里退场。新 minor 线上的预发布需要插件更新，把那条线加进区间。精确区间见 `package.json` 的 `engines.dsh`。
 - Node.js `>=24.9.0`：插件自己需要的下限。它跑在 DSH 自己的 Node 里，这条只对 CLI 宿主有意义。DSH 0.2.3 及以后把自己的下限提到 `^24.22.3 || >=26.13.1`；插件保持更低的下限，才能继续装在 DSH 0.2.1 / 0.2.2 的宿主上。
 - Everything 正在运行，并安装 `es.exe`（voidtools 单独下载；插件会从 PATH/常见目录探测，也可配置 `files.everything.esPath`）。
 - 内容检索需要 Anytxt Searcher 的 **GUI**（`ATGUI.exe`）在运行；JSON-RPC 服务在 GUI 进程里，只有 `ATService` 不够。

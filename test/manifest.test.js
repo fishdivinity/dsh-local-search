@@ -18,7 +18,7 @@ const DSH_PEERS = [
 const SUPPORTED_MINOR_LINES = 3
 
 /** 本插件跟上的 DSH minor 线；升到新线时改这里，并同步区间与两份 README。 */
-const CURRENT_DSH_LINE = '0.3'
+const CURRENT_DSH_LINE = '0.4'
 
 /**
  * 区间里的一条并列子句，例如 `>=0.2.1-0 <0.3.0-0`。
@@ -56,6 +56,7 @@ test('the DSH range is one value in the manifest, its peers and both READMEs', (
   // 补丁号都得自己一条。0.2.4 出现时照同样方式补一条。
   assert.ok(range.includes('>=0.2.3-0 <0.3.0-0'), 'the 0.2.3 line needs its own clause')
   assert.ok(range.includes('>=0.3.0-0 <0.4.0-0'), 'the 0.3 line needs its own clause')
+  assert.ok(range.includes('>=0.4.0-0 <0.5.0-0'), 'the 0.4 line needs its own clause')
   // 滚动窗口：只留最近几条 minor 线，最新的那条必须是插件已跟上的线。
   const newest = [...lines].sort().at(-1)
   assert.equal(newest, CURRENT_DSH_LINE, 'the newest clause must be the DSH line the plugin follows')
@@ -68,14 +69,24 @@ test('the DSH range is one value in the manifest, its peers and both READMEs', (
   for (const file of ['README.md', 'README-zh.md']) {
     const text = read(file)
     // 支持窗口与上界都写给人看：上界由 badge 直接反射，避免文档与区间各说各话。
-    assert.ok(text.includes('0.2.x') && text.includes('0.3.x'), `${file} must state the supported DSH lines`)
-    assert.ok(text.includes('%3C0.4.0--0'), `${file} badge must show the range's upper bound`)
+    assert.ok(text.includes('0.2.x') && text.includes('0.3.x') && text.includes('0.4.x'),
+      `${file} must state the supported DSH lines`)
+    assert.ok(text.includes('%3C0.5.0--0'), `${file} badge must show the range's upper bound`)
   }
+})
+
+test('the peer ranges include the prerelease SDKs shipped by DSH 0.4.0-alpha.1', () => {
+  // npm 会先校验这两个非 dsh-* peer；范围只写到稳定版时，0.4 预览的运行时依赖会让干净安装失败。
+  assert.ok(manifest.peerDependencies['@deepseek-ai/cordis'].includes('~4.2.2-alpha.3'))
+  assert.ok(manifest.peerDependencies['@deepseek-ai/schemastery'].includes('~3.20.2-alpha.3'))
+  // 追加子句不能把手上的旧版本线挤掉：旧 DSH 宿主仍走同一条 peer 声明。
+  assert.ok(manifest.peerDependencies['@deepseek-ai/cordis'].includes('^4.0.5'))
+  assert.ok(manifest.peerDependencies['@deepseek-ai/schemastery'].includes('^3.18.5'))
 })
 
 test('the Node floor stays below the newest DSH floor so older hosts keep installing', () => {
   // 插件跑在 DSH 的 Node 里。DSH 从 0.2.3 起把自己的下限提到 ^24.22.3 || >=26.13.1；我们保留
-  // 更低的下限，否则 DSH 0.2.1/0.2.2 的宿主（Node 24.9 起）会被一起拒掉。0.3 线要接受它，
+  // 更低的下限，否则 DSH 0.2.1/0.2.2 的宿主（Node 24.9 起）会被一起拒掉。0.3 / 0.4 线要接受它，
   // 所以这两条边界仍然必须同时出现在文档里。
   assert.equal(manifest.engines.node, '>=24.9.0')
   for (const file of ['README.md', 'README-zh.md']) {
