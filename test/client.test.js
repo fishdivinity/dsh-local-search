@@ -1478,10 +1478,12 @@ test('clearing a field stages an unset instead of an empty override', async () =
 
 test('the page uses theme tokens that actually exist', () => {
   const { mod } = loadBundle()
-  const { NOTICE_STYLE, LINK_STYLE, gridStyle, GRID_MAX_WIDTH, WIDE_QUERY, CELL_STYLE } = mod.styles
+  const { NOTICE_STYLE, FORM_FAILED_STYLE, LINK_STYLE, gridStyle, GRID_MAX_WIDTH, WIDE_QUERY, CELL_STYLE } = mod.styles
   // 状态色必须用状态 token：品牌色在亮色主题下是近黑，拿它标红等于没标（曾经就写成了不存在的
   // `--dsw-alias-state-warning-primary`，静默回落到普通文字色）。
   assert.match(NOTICE_STYLE.color, /--dsw-alias-state-error-primary/)
+  // 保存失败文案曾引用 0.4 主题里不存在的 `--dsw-alias-label-error`，同样会静默退成普通文字色。
+  assert.match(FORM_FAILED_STYLE.color, /--dsw-alias-state-error-primary/)
   // 红色就够，不加粗。
   assert.equal(NOTICE_STYLE.fontWeight, undefined)
   assert.match(LINK_STYLE.color, /--dsw-alias-link/)
@@ -1501,6 +1503,7 @@ test('the page uses theme tokens that actually exist', () => {
     for (const value of Object.values(style)) {
       if (typeof value !== 'string') continue
       assert.ok(!value.includes('state-warning'), 'there is no `state-warning` token')
+      assert.ok(!value.includes('label-error'), 'there is no `label-error` token')
     }
   }
 })

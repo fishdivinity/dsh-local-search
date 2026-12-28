@@ -75,11 +75,12 @@ test('the DSH range is one value in the manifest, its peers and both READMEs', (
   }
 })
 
-test('the peer ranges include the prerelease SDKs shipped by DSH 0.4.0-alpha.1', () => {
+test('the peer ranges accept the libraries shipped by DSH 0.4 previews', () => {
   // npm 会先校验这两个非 dsh-* peer；范围只写到稳定版时，0.4 预览的运行时依赖会让干净安装失败。
   assert.ok(manifest.peerDependencies['@deepseek-ai/cordis'].includes('~4.2.2-alpha.3'))
   assert.ok(manifest.peerDependencies['@deepseek-ai/schemastery'].includes('~3.20.2-alpha.3'))
   // 追加子句不能把手上的旧版本线挤掉：旧 DSH 宿主仍走同一条 peer 声明。
+  // 0.4.0-rc.1 随带的 cordis 4.3.0 / schemastery 3.21.0 由这两条稳定范围收下。
   assert.ok(manifest.peerDependencies['@deepseek-ai/cordis'].includes('^4.0.5'))
   assert.ok(manifest.peerDependencies['@deepseek-ai/schemastery'].includes('^3.18.5'))
 })
