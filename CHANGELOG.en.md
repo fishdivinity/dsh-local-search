@@ -2,6 +2,16 @@
 
 Chinese entries live in [CHANGELOG.md](CHANGELOG.md). Entries up to 0.2.1 are archived with the English they shipped with; 0.3.0 onward is written in both files.
 
+## 0.5.4 — 2026-12-28
+
+**Verified on DSH 0.4.0-rc.1**: the plugin loads, its configuration card is still registered in the Plugins page, the notice-card slot remains available, and all five tools worked when called by the real model. The save-failure message also gets a color that the 0.4 theme defines again.
+
+- `page`: the save-failure text switches to `--dsw-alias-state-error-primary`; DSH 0.4 no longer defines `--dsw-alias-label-error`, which made the old color fall back to inherited text silently.
+- `test`: the theme-token guard now covers the save-failure style and rejects the removed `label-error` token.
+- `package`: the five DSH development dependencies and lockfile move to `0.4.0-rc.1`, so type checking runs against rc.1 types; runtime and peer declarations are unchanged, and rc.1's cordis 4.3.0 and schemastery 3.21.0 fall inside the existing stable ranges.
+- `docs`: the compatibility record moves to `0.4.0-rc.1`: loading, the Plugins page card and notice-card slots, and real-model calls of all five tools passed; the 0.5.3 alpha.1 record stays. The root changelogs archive 0.4.4 under the five-version window.
+- `package`: version bumped to 0.5.4 (patch: one page color fix, preview-dependency and compatibility-record updates only; tools, arguments, output, error codes and config keys are unchanged).
+
 ## 0.5.3 — 2026-12-24
 
 **Installs on DSH 0.4**: the supported range now covers the whole 0.4 line, and 0.4.0-alpha.1 was tested with the plugin and its settings page. DSH 0.2.x and 0.3.x remain supported; tools, arguments, output, error codes and config keys are unchanged.
@@ -54,19 +64,4 @@ Chinese entries live in [CHANGELOG.md](CHANGELOG.md). Entries up to 0.2.1 are ar
 - `package`: the supported range covers DSH 0.2.1–0.2.3 (pre-releases included); 0.3 and later are refused. `engines.node` stays `>=24.9.0`, below DSH 0.2.3's own floor, so the plugin still installs on 0.2.1 / 0.2.2 hosts. `llms.txt` now ships in the package.
 - `test`: new tests for the result-trust contract, paging (including excluded paths and the real `-n` behaviour), the sampling budget, the tool's real return value, and the dialogs' keyboard and accessibility behaviour; 305 → 348 tests.
 
-## 0.4.4 — 2026-11-17
-
-**Whole-disk search no longer fails just because a drive is gone**: if none (or only some) of the configured search roots exist, content search says so and keeps searching the workspace instead of failing the whole call — on 0.4.3 a changed drive letter broke it.
-
-- `search`: whole-disk content search now explains a missing or partial set of roots and falls back to the workspace; on 0.4.3 the result carried two fields the local side did not know, so the output check rejected the whole call.
-- `search`: both engines' data is shaped in one place before it reaches a tool — dates, refs and "is there more" are decided once; a backend that omits a field now fails loudly instead of quietly returning an empty list.
-- `engines`: "which engine works, which one is down" is one table now: the status tool, the plugin card, the copyable diagnostics and the first-run auto-config all read it, so adding a backend no longer means editing several places.
-- `page`: the plugin card works from the new status shape; each backend's status line and fix are derived from its name, so a new backend only needs its wording.
-- `page`: the "read the environment, probe once" part of the diagnostics moved into its own file; `diagnose.js` only formats.
-- `dev`: each of the five tools has its own file (they used to share one 415-line function); the time conversion has its own file too.
-- `package`: the Node requirement is now 24.9 (matching DSH 0.2.2); the plugin manifest gains the `diagnose` / `locales` routes; a lockfile is added and CI uses `npm ci`.
-- `quality`: development-time type checking (it does not ship); each tool's output shape is pinned with the executor's own validator.
-- `test`: new tests for the result shape, route wiring, error codes against the docs, config schema and time conversion; 286 → 305 tests.
-- `docs`: added "how to recover plugin config after safe mode"; the extension guide now says backends return raw data; the READMEs add the Node requirement and the development-dependency policy, and the Chinese startup-check paragraph now matches the English one.
-
-Versions up to 0.4.3 live in [docs/CHANGELOG-archive.en.md](docs/CHANGELOG-archive.en.md).
+Versions up to 0.4.4 live in [docs/CHANGELOG-archive.en.md](docs/CHANGELOG-archive.en.md).
